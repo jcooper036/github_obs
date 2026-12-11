@@ -1,12 +1,12 @@
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
 use anyhow::{Context, Result, bail};
 
 use crate::cli::{AddArgs, Cli, Command};
-use crate::config::{self, Config};
+use crate::config::{self, Config, RepoEntry};
 use crate::home::Home;
 use crate::{actions, bar, poller, proc, rexd};
 
@@ -34,13 +34,33 @@ pub fn run(cli: Cli) -> Result<()> {
     }
 }
 
-fn add(home: &Home, args: AddArgs) -> Result<()> {
-    let dir = match args.dir {
+fn uncloned_entry(slug: String, dir: Option<PathBuf>) -> Result<RepoEntry> {
+    if config::parse_slug(&format!("github.com/{slug}")).as_deref() != Some(slug.as_str()) {
+        bail!("{slug} is not OWNER/NAME");
+    }
+    let path = match dir {
+        Some(dir) => dir,
+        None => dirs::home_dir()
+            .context("finding the home directory")?
+            .join(config::short_name(&slug)),
+    };
+    Ok(RepoEntry { slug, path })
+}
+
+fn cloned_entry(dir: Option<PathBuf>) -> Result<RepoEntry> {
+    let dir = match dir {
         Some(dir) => dir,
         None => env::current_dir().context("reading the current directory")?,
     };
     let dir = fs::canonicalize(&dir).with_context(|| format!("resolving {}", dir.display()))?;
-    let entry = config::entry_for_dir(&dir)?;
+    config::entry_for_dir(&dir)
+}
+
+fn add(home: &Home, args: AddArgs) -> Result<()> {
+    let entry = match args.slug {
+        Some(slug) => uncloned_entry(slug, args.dir)?,
+        None => cloned_entry(args.dir)?,
+    };
     let mut config = Config::load(home)?;
     println!("tracking {} at {}", entry.slug, entry.path.display());
     config.add(entry);

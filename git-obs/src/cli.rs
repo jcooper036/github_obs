@@ -52,8 +52,17 @@ pub enum Command {
 
 #[derive(Args)]
 pub struct AddArgs {
-    #[arg(value_name = "DIR", help = "A directory inside the repository")]
+    #[arg(
+        value_name = "DIR",
+        help = "A directory inside the repository, or with --slug where its clone will live"
+    )]
     pub dir: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "OWNER/NAME",
+        help = "Track a repository that is not cloned here (DIR defaults to ~/NAME)"
+    )]
+    pub slug: Option<String>,
 }
 
 #[derive(Args)]

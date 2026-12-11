@@ -1,7 +1,313 @@
-use anyhow::{Result, bail};
+mod context;
+mod feed;
+#[cfg(test)]
+mod fixtures;
+mod input;
+mod model;
+mod render;
 
+use std::env;
+use std::mem;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::{Context, Result};
+use chrono::Utc;
+use crossterm::event::{self, Event};
+use ratatui::DefaultTerminal;
+
+use crate::action::{Action, ActionCtx};
+use crate::config::Config;
 use crate::home::Home;
+use crate::state::State;
+use crate::{actions, poller, rexctl};
 
-pub fn run(_home: &Home) -> Result<()> {
-    bail!("bar not built yet")
+use context::Tracker;
+use feed::{Feed, Signal, VIEW_CHANGED};
+use input::Key;
+use model::Model;
+
+const TICK: Duration = Duration::from_millis(150);
+const PULSE_MILLIS: i64 = 600;
+const HEARTBEAT: Duration = Duration::from_secs(30);
+const POLLER_CHECK: Duration = Duration::from_secs(60);
+const DIRECTORY_CHECK: Duration = Duration::from_secs(2);
+const OUTSIDE_REX: &str = "`git-obs bar` draws in a Rex pane; start it there";
+
+struct Identity {
+    session: String,
+    bar_block: String,
+    window_id: Option<String>,
+}
+
+fn probe() -> Result<Identity> {
+    let bar_block =
+        env::var("REX_BLOCK").with_context(|| format!("REX_BLOCK is not set. {OUTSIDE_REX}"))?;
+    let who = rexctl::whoami().with_context(|| format!("Rex did not answer. {OUTSIDE_REX}"))?;
+    let session = who
+        .session_id
+        .with_context(|| format!("Rex reports no session for {bar_block}. {OUTSIDE_REX}"))?;
+    Ok(Identity {
+        session,
+        bar_block,
+        window_id: who.window_id,
+    })
+}
+
+struct Every {
+    period: Duration,
+    last: Option<Instant>,
+}
+
+impl Every {
+    fn new(period: Duration) -> Self {
+        Self { period, last: None }
+    }
+
+    fn due(&mut self) -> bool {
+        let now = Instant::now();
+        let due = self
+            .last
+            .is_none_or(|last| now.duration_since(last) >= self.period);
+        if due {
+            self.last = Some(now);
+        }
+        due
+    }
+
+    fn expire(&mut self) {
+        self.last = None;
+    }
+}
+
+struct Watched {
+    path: PathBuf,
+    stamp: Option<SystemTime>,
+}
+
+impl Watched {
+    fn new(path: PathBuf) -> Self {
+        Self { path, stamp: None }
+    }
+
+    fn changed(&mut self, home: &Home) -> bool {
+        let stamp = home.modified(&self.path);
+        mem::replace(&mut self.stamp, stamp) != stamp
+    }
+}
+
+fn pulse_bright() -> bool {
+    Utc::now().timestamp_millis().div_euclid(PULSE_MILLIS) % 2 == 0
+}
+
+struct App<'a> {
+    home: &'a Home,
+    session: String,
+    bar_block: String,
+    config: Config,
+    model: Model,
+    tracker: Tracker,
+    feed: Feed,
+    state_file: Watched,
+    config_file: Watched,
+    heartbeat: Every,
+    poller: Every,
+    directory: Every,
+    view_stale: bool,
+    dirty: bool,
+}
+
+impl<'a> App<'a> {
+    fn new(home: &'a Home, identity: Identity) -> Self {
+        let Identity {
+            session,
+            bar_block,
+            window_id,
+        } = identity;
+        Self {
+            home,
+            config: Config::default(),
+            model: Model::default(),
+            tracker: Tracker::new(session.clone(), bar_block.clone(), window_id),
+            feed: Feed::start(session.clone()),
+            state_file: Watched::new(home.state_path()),
+            config_file: Watched::new(home.config_path()),
+            heartbeat: Every::new(HEARTBEAT),
+            poller: Every::new(POLLER_CHECK),
+            directory: Every::new(DIRECTORY_CHECK),
+            view_stale: true,
+            dirty: true,
+            session,
+            bar_block,
+        }
+    }
+
+    fn fault(&mut self, source: &'static str, outcome: Result<()>) {
+        let text = outcome.err().map(|err| format!("{err:#}"));
+        self.dirty |= self.model.set_fault(source, text);
+    }
+
+    fn reload(&mut self) {
+        if self.state_file.changed(self.home) {
+            let loaded = State::load(&self.state_file.path);
+            let outcome = loaded.map(|state| self.model.set_state(state));
+            self.fault("state", outcome);
+            self.dirty = true;
+        }
+        if self.config_file.changed(self.home) {
+            let outcome = Config::load(self.home).map(|config| self.config = config);
+            self.fault("config", outcome);
+            self.directory.expire();
+        }
+    }
+
+    fn drain(&mut self) {
+        while let Ok(signal) = self.feed.signals.try_recv() {
+            match signal {
+                Signal::Started => {
+                    self.view_stale = true;
+                    self.fault("events", Ok(()));
+                }
+                Signal::Ended(reason) => {
+                    self.dirty |= self.model.set_fault("events", Some(reason));
+                }
+                Signal::Event(event) if event.kind == VIEW_CHANGED => self.view_stale = true,
+                Signal::Event(event) => {
+                    let target = self.tracker.focus().target.as_deref();
+                    if event.block_id.is_some() && event.block_id.as_deref() == target {
+                        self.directory.expire();
+                    }
+                }
+            }
+        }
+    }
+
+    fn refresh_view(&mut self) {
+        let outcome = self.tracker.refresh();
+        self.fault("view", outcome);
+        let focused = self.tracker.focus().bar_focused;
+        if self.model.set_focused(focused) {
+            self.dirty = true;
+            if focused {
+                self.model.clear_notice();
+            }
+        }
+        self.directory.expire();
+    }
+
+    fn resolve(&mut self) {
+        let outcome = self.tracker.resolve(&self.config);
+        self.fault("context", outcome);
+        if self.model.context() != self.tracker.context() {
+            let context = self.tracker.context().map(String::from);
+            self.dirty |= self.model.set_context(context);
+        }
+    }
+
+    fn tick(&mut self) {
+        if self.heartbeat.due() {
+            let outcome = self.home.touch(&self.home.heartbeat_path());
+            self.fault("heartbeat", outcome);
+        }
+        if self.poller.due() {
+            let outcome = poller::ensure_running(self.home);
+            self.fault("poller", outcome);
+        }
+        self.reload();
+        self.drain();
+        if mem::take(&mut self.view_stale) {
+            self.refresh_view();
+        }
+        if !self.tracker.focus().hidden && self.directory.due() {
+            self.resolve();
+        }
+        self.dirty |= self.model.observe_clock(Utc::now());
+    }
+
+    fn perform(&self, action: &Action) -> Result<()> {
+        let state = self.model.state().context("no state is loaded")?;
+        let focus = self.tracker.focus();
+        let window_id = focus.window_id.as_deref();
+        let ctx = ActionCtx {
+            home: self.home,
+            config: &self.config,
+            state,
+            session: &self.session,
+            window_id: window_id.context("Rex reports no tab for the bar")?,
+            bar_block: &self.bar_block,
+        };
+        actions::run(&ctx, action)
+    }
+
+    fn dispatch(&mut self, action: &Action) {
+        let outcome = self.perform(action);
+        let touched = self.home.touch(&self.home.refresh_path());
+        if let Err(err) = outcome.and(touched) {
+            self.model.set_notice(format!("{err:#}"));
+        }
+        self.dirty = true;
+    }
+
+    fn leave(&mut self) {
+        let Some(target) = self.tracker.focus().target.as_deref() else {
+            return;
+        };
+        if let Err(err) = rexctl::focus_block(&self.session, target) {
+            self.model.set_notice(format!("{err:#}"));
+            self.dirty = true;
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        self.dirty |= self.model.clear_notice();
+        match key {
+            Key::Left => self.dirty |= self.model.step(-1),
+            Key::Right => self.dirty |= self.model.step(1),
+            Key::Escape => self.leave(),
+            _ => {
+                if let Some(action) = self.model.action(key) {
+                    self.dispatch(&action);
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        let mut shown_bright = true;
+        loop {
+            self.tick();
+            let bright = pulse_bright();
+            if self.dirty || (bright != shown_bright && self.model.pulsing()) {
+                let model = &self.model;
+                terminal
+                    .draw(|frame| render::draw(model, bright, frame.area(), frame.buffer_mut()))
+                    .context("drawing the bar")?;
+                shown_bright = bright;
+                self.dirty = false;
+            }
+            if !event::poll(TICK).context("waiting for input")? {
+                continue;
+            }
+            match event::read().context("reading input")? {
+                Event::Key(key) => match input::read(&key) {
+                    Some(Key::Quit) => return Ok(()),
+                    Some(key) => self.key(key),
+                    None => {}
+                },
+                Event::Resize(..) => self.dirty = true,
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn run(home: &Home) -> Result<()> {
+    let mut app = App::new(home, probe()?);
+    let mut terminal = ratatui::try_init()
+        .inspect_err(|_| ratatui::restore())
+        .context("opening the terminal")?;
+    let outcome = app.run(&mut terminal);
+    drop(terminal);
+    ratatui::restore();
+    outcome
 }

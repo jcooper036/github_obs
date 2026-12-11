@@ -1,0 +1,518 @@
+use std::mem;
+
+use chrono::{DateTime, Utc};
+
+use crate::action::Action;
+use crate::state::{Dot, Group, Pr, Repo, State, TrunkDot};
+
+use super::input::Key;
+
+pub const STALE_SECONDS: i64 = 45;
+const COARSE_AFTER_SECONDS: i64 = 120;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    Trunk { slug: String },
+    Issues,
+    Prs,
+    Pr { number: u64, group: Group },
+}
+
+impl Item {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Pr { number: left, .. }, Self::Pr { number: right, .. }) => left == right,
+            _ => self == other,
+        }
+    }
+
+    fn action(&self, key: Key, slug: String) -> Option<Action> {
+        match (self, key) {
+            (Self::Trunk { .. }, Key::Enter) => Some(Action::Trunk { slug }),
+            (Self::Issues, Key::Enter) => Some(Action::Issues { slug }),
+            (Self::Prs, Key::Enter) => Some(Action::Prs { slug }),
+            (Self::Pr { number, .. }, Key::Enter) => Some(Action::PrOpen {
+                slug,
+                number: *number,
+            }),
+            (Self::Pr { number, .. }, Key::Review) => Some(Action::PrReview {
+                slug,
+                number: *number,
+            }),
+            (Self::Pr { number, group }, Key::Merge) if *group == Group::Mine => {
+                Some(Action::PrMerge {
+                    slug,
+                    number: *number,
+                })
+            }
+            (Self::Pr { number, group }, Key::Approve) if *group == Group::RevReq => {
+                Some(Action::PrApprove {
+                    slug,
+                    number: *number,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+pub fn group_prs(repo: &Repo, group: Group) -> Vec<&Pr> {
+    let mut prs: Vec<&Pr> = repo.group(group).collect();
+    prs.sort_by_key(|pr| pr.number);
+    prs
+}
+
+fn build(state: Option<&State>, context: Option<&Repo>) -> Vec<Item> {
+    let Some(state) = state else {
+        return Vec::new();
+    };
+    let trunks = state.repos.iter().map(|repo| Item::Trunk {
+        slug: repo.slug.clone(),
+    });
+    let mut items: Vec<Item> = trunks.collect();
+    let Some(repo) = context else {
+        return items;
+    };
+    items.extend([Item::Issues, Item::Prs]);
+    for group in [Group::Mine, Group::RevReq] {
+        let dots = group_prs(repo, group).into_iter().map(|pr| Item::Pr {
+            number: pr.number,
+            group,
+        });
+        items.extend(dots);
+    }
+    items
+}
+
+fn clean(text: String) -> String {
+    if text.contains(char::is_control) {
+        text.replace(char::is_control, " ")
+    } else {
+        text
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Model {
+    state: Option<State>,
+    context: Option<String>,
+    items: Vec<Item>,
+    selected: usize,
+    focused: bool,
+    notice: Option<String>,
+    faults: Vec<(&'static str, String)>,
+    stale_seconds: Option<i64>,
+}
+
+impl Model {
+    pub fn state(&self) -> Option<&State> {
+        self.state.as_ref()
+    }
+
+    pub fn context(&self) -> Option<&str> {
+        self.context.as_deref()
+    }
+
+    pub fn context_repo(&self) -> Option<&Repo> {
+        self.state.as_ref()?.repo(self.context.as_deref()?)
+    }
+
+    #[cfg(test)]
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn selected_item(&self) -> Option<&Item> {
+        self.items.get(self.selected)
+    }
+
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    pub fn faults(&self) -> &[(&'static str, String)] {
+        &self.faults
+    }
+
+    pub fn stale_seconds(&self) -> Option<i64> {
+        self.stale_seconds
+    }
+
+    pub fn set_state(&mut self, state: Option<State>) {
+        let anchor = self.selected_item().cloned();
+        self.state = state;
+        self.rebuild(anchor);
+    }
+
+    pub fn set_context(&mut self, context: Option<String>) -> bool {
+        if self.context == context {
+            return false;
+        }
+        let trunk = |item: &&Item| matches!(item, Item::Trunk { .. });
+        let anchor = self.selected_item().filter(trunk).cloned();
+        self.context = context;
+        self.rebuild(anchor);
+        true
+    }
+
+    fn rebuild(&mut self, anchor: Option<Item>) {
+        let items = build(self.state.as_ref(), self.context_repo());
+        let kept = anchor.and_then(|anchor| items.iter().position(|item| item.same(&anchor)));
+        let last = items.len().saturating_sub(1);
+        self.selected = kept.unwrap_or(self.selected).min(last);
+        self.items = items;
+    }
+
+    pub fn set_focused(&mut self, focused: bool) -> bool {
+        mem::replace(&mut self.focused, focused) != focused
+    }
+
+    pub fn set_notice(&mut self, text: String) {
+        self.notice = Some(clean(text));
+    }
+
+    pub fn clear_notice(&mut self) -> bool {
+        self.notice.take().is_some()
+    }
+
+    pub fn set_fault(&mut self, label: &'static str, text: Option<String>) -> bool {
+        let known = self.faults.iter().position(|(name, _)| *name == label);
+        match (known, text.map(clean)) {
+            (None, None) => false,
+            (None, Some(text)) => {
+                self.faults.push((label, text));
+                true
+            }
+            (Some(index), None) => {
+                self.faults.remove(index);
+                true
+            }
+            (Some(index), Some(text)) => {
+                let changed = self.faults[index].1 != text;
+                self.faults[index].1 = text;
+                changed
+            }
+        }
+    }
+
+    pub fn observe_clock(&mut self, now: DateTime<Utc>) -> bool {
+        let age = self
+            .state
+            .as_ref()
+            .map(|state| (now - state.checked_at).num_seconds());
+        let stale = age.filter(|age| *age > STALE_SECONDS).map(|age| {
+            if age < COARSE_AFTER_SECONDS {
+                age
+            } else {
+                age - age % 60
+            }
+        });
+        mem::replace(&mut self.stale_seconds, stale) != stale
+    }
+
+    pub fn step(&mut self, delta: isize) -> bool {
+        let last = self.items.len().saturating_sub(1);
+        let next = self.selected.saturating_add_signed(delta).min(last);
+        mem::replace(&mut self.selected, next) != next
+    }
+
+    pub fn action(&self, key: Key) -> Option<Action> {
+        let item = self.selected_item()?;
+        let slug = match item {
+            Item::Trunk { slug } => slug.as_str(),
+            _ => self.context.as_deref()?,
+        };
+        item.action(key, slug.to_string())
+    }
+
+    pub fn pulsing(&self) -> bool {
+        let Some(state) = &self.state else {
+            return false;
+        };
+        let trunk = |repo: &Repo| repo.trunk.dot() == TrunkDot::Building;
+        let drawn = |pr: &Pr| pr.group != Group::Other && pr.dot() == Dot::Building;
+        state.repos.iter().any(trunk)
+            || self
+                .context_repo()
+                .is_some_and(|repo| repo.prs.iter().any(drawn))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bar::fixtures::{model, now, pr, repo, select, state, two_repos};
+    use crate::state::Rollup;
+    use chrono::Duration;
+
+    const WIDGETS: &str = "acme/widgets";
+
+    fn trunk(slug: &str) -> Item {
+        Item::Trunk {
+            slug: slug.to_string(),
+        }
+    }
+
+    fn dot(number: u64, group: Group) -> Item {
+        Item::Pr { number, group }
+    }
+
+    fn action_on(item: &Item, key: Key) -> Option<Action> {
+        let mut model = model();
+        select(&mut model, item);
+        model.action(key)
+    }
+
+    #[test]
+    fn items_run_trunks_then_counts_then_each_group_ascending() {
+        let expected = vec![
+            trunk(WIDGETS),
+            trunk("acme/gadgets"),
+            Item::Issues,
+            Item::Prs,
+            dot(3, Group::Mine),
+            dot(5, Group::Mine),
+            dot(7, Group::Mine),
+            dot(4, Group::RevReq),
+            dot(9, Group::RevReq),
+        ];
+        assert_eq!(model().items(), expected);
+    }
+
+    #[test]
+    fn without_a_context_only_trunks_are_items() {
+        let mut model = model();
+        model.set_context(None);
+        assert_eq!(model.items(), [trunk(WIDGETS), trunk("acme/gadgets")]);
+        model.set_context(Some("acme/unpolled".to_string()));
+        assert_eq!(model.items().len(), 2);
+    }
+
+    #[test]
+    fn selection_follows_its_pr_when_others_come_and_go() {
+        let mut model = model();
+        select(&mut model, &dot(7, Group::Mine));
+        let mut next = two_repos();
+        next.repos[0].prs.retain(|pr| pr.number != 3);
+        next.repos[0].prs.push(pr(1, Group::Mine));
+        next.repos[0].prs.push(pr(6, Group::Mine));
+        next.repos[0].prs.push(pr(8, Group::RevReq));
+        model.set_state(Some(next));
+        assert_eq!(model.selected_item(), Some(&dot(7, Group::Mine)));
+    }
+
+    #[test]
+    fn selection_follows_a_pr_that_changes_group() {
+        let mut model = model();
+        select(&mut model, &dot(3, Group::Mine));
+        let mut next = two_repos();
+        next.repos[0].prs[2].group = Group::RevReq;
+        model.set_state(Some(next));
+        assert_eq!(model.selected_item(), Some(&dot(3, Group::RevReq)));
+    }
+
+    #[test]
+    fn selection_falls_to_the_nearest_item_when_its_pr_disappears() {
+        let mut model = model();
+        select(&mut model, &dot(5, Group::Mine));
+        let mut next = two_repos();
+        next.repos[0].prs.retain(|pr| pr.number != 5);
+        model.set_state(Some(next));
+        assert_eq!(model.selected_item(), Some(&dot(7, Group::Mine)));
+
+        select(&mut model, &dot(9, Group::RevReq));
+        let mut next = two_repos();
+        next.repos[0].prs.retain(|pr| pr.group != Group::RevReq);
+        model.set_state(Some(next));
+        assert_eq!(model.selected_item(), Some(&dot(7, Group::Mine)));
+    }
+
+    #[test]
+    fn trunk_selection_survives_a_repo_reorder_and_a_context_change() {
+        let mut model = model();
+        select(&mut model, &trunk("acme/gadgets"));
+        let mut next = two_repos();
+        next.repos.reverse();
+        model.set_state(Some(next));
+        assert_eq!(model.selected_item(), Some(&trunk("acme/gadgets")));
+        model.set_context(Some("acme/gadgets".to_string()));
+        assert_eq!(model.selected_item(), Some(&trunk("acme/gadgets")));
+    }
+
+    #[test]
+    fn a_pr_selection_does_not_carry_into_another_repository() {
+        let mut both = two_repos();
+        both.repos[1].prs = vec![pr(5, Group::Mine), pr(8, Group::RevReq)];
+        let mut model = Model::default();
+        model.set_state(Some(both));
+        model.set_context(Some(WIDGETS.to_string()));
+        select(&mut model, &dot(5, Group::Mine));
+        model.set_context(Some("acme/gadgets".to_string()));
+        assert_eq!(model.selected_item(), Some(&dot(8, Group::RevReq)));
+    }
+
+    #[test]
+    fn moving_stops_at_both_ends() {
+        let mut model = model();
+        assert!(!model.step(-1));
+        assert_eq!(model.selected_item(), Some(&trunk(WIDGETS)));
+        assert!(model.step(1));
+        assert_eq!(model.selected_item(), Some(&trunk("acme/gadgets")));
+        for _ in 0..20 {
+            model.step(1);
+        }
+        assert_eq!(model.selected_item(), Some(&dot(9, Group::RevReq)));
+        assert!(!model.step(1));
+        assert!(model.step(-1));
+        assert_eq!(model.selected_item(), Some(&dot(4, Group::RevReq)));
+    }
+
+    #[test]
+    fn moving_with_nothing_to_select_is_harmless() {
+        let mut model = Model::default();
+        assert!(!model.step(1));
+        assert!(!model.step(-1));
+        assert_eq!(model.selected_item(), None);
+        assert_eq!(model.action(Key::Enter), None);
+    }
+
+    #[test]
+    fn enter_on_trunk_and_counts() {
+        let slug = || WIDGETS.to_string();
+        assert_eq!(
+            action_on(&trunk("acme/gadgets"), Key::Enter),
+            Some(Action::Trunk {
+                slug: "acme/gadgets".to_string()
+            })
+        );
+        assert_eq!(
+            action_on(&Item::Issues, Key::Enter),
+            Some(Action::Issues { slug: slug() })
+        );
+        assert_eq!(
+            action_on(&Item::Prs, Key::Enter),
+            Some(Action::Prs { slug: slug() })
+        );
+        for key in [Key::Merge, Key::Review, Key::Approve] {
+            assert_eq!(action_on(&trunk(WIDGETS), key), None);
+            assert_eq!(action_on(&Item::Issues, key), None);
+            assert_eq!(action_on(&Item::Prs, key), None);
+        }
+    }
+
+    #[test]
+    fn keys_on_one_of_my_prs() {
+        let item = dot(5, Group::Mine);
+        let slug = || WIDGETS.to_string();
+        let number = 5;
+        assert_eq!(
+            action_on(&item, Key::Enter),
+            Some(Action::PrOpen {
+                slug: slug(),
+                number
+            })
+        );
+        assert_eq!(
+            action_on(&item, Key::Merge),
+            Some(Action::PrMerge {
+                slug: slug(),
+                number
+            })
+        );
+        assert_eq!(
+            action_on(&item, Key::Review),
+            Some(Action::PrReview {
+                slug: slug(),
+                number
+            })
+        );
+        assert_eq!(action_on(&item, Key::Approve), None);
+    }
+
+    #[test]
+    fn keys_on_a_pr_awaiting_my_review() {
+        let item = dot(9, Group::RevReq);
+        let slug = || WIDGETS.to_string();
+        let number = 9;
+        assert_eq!(
+            action_on(&item, Key::Enter),
+            Some(Action::PrOpen {
+                slug: slug(),
+                number
+            })
+        );
+        assert_eq!(
+            action_on(&item, Key::Approve),
+            Some(Action::PrApprove {
+                slug: slug(),
+                number
+            })
+        );
+        assert_eq!(
+            action_on(&item, Key::Review),
+            Some(Action::PrReview {
+                slug: slug(),
+                number
+            })
+        );
+        assert_eq!(action_on(&item, Key::Merge), None);
+    }
+
+    #[test]
+    fn movement_and_escape_never_produce_an_action() {
+        for key in [Key::Left, Key::Right, Key::Escape, Key::Quit] {
+            assert_eq!(action_on(&dot(5, Group::Mine), key), None);
+        }
+    }
+
+    #[test]
+    fn pulsing_needs_a_building_dot_that_is_drawn() {
+        let mut model = Model::default();
+        assert!(!model.pulsing());
+        model.set_state(Some(two_repos()));
+        assert!(!model.pulsing());
+        model.set_context(Some(WIDGETS.to_string()));
+        assert!(model.pulsing());
+
+        let mut other = pr(1, Group::Other);
+        other.rollup = Rollup::Pending;
+        let quiet = state(vec![repo(WIDGETS, Rollup::Success, vec![other])]);
+        model.set_state(Some(quiet));
+        assert!(!model.pulsing());
+        let building = state(vec![repo(WIDGETS, Rollup::Pending, Vec::new())]);
+        model.set_state(Some(building));
+        assert!(model.pulsing());
+    }
+
+    #[test]
+    fn staleness_starts_after_the_threshold_and_reports_changes() {
+        let mut model = model();
+        assert!(!model.observe_clock(now() + Duration::seconds(STALE_SECONDS)));
+        assert_eq!(model.stale_seconds(), None);
+        assert!(model.observe_clock(now() + Duration::seconds(46)));
+        assert_eq!(model.stale_seconds(), Some(46));
+        assert!(!model.observe_clock(now() + Duration::seconds(46)));
+        assert!(model.observe_clock(now() + Duration::seconds(200)));
+        assert_eq!(model.stale_seconds(), Some(180));
+        assert!(!model.observe_clock(now() + Duration::seconds(230)));
+        model.set_state(None);
+        assert!(model.observe_clock(now() + Duration::seconds(230)));
+        assert_eq!(model.stale_seconds(), None);
+    }
+
+    #[test]
+    fn faults_report_only_real_changes() {
+        let mut model = Model::default();
+        assert!(!model.set_fault("poller", None));
+        assert!(model.set_fault("poller", Some("exit 1\nno token".to_string())));
+        assert!(!model.set_fault("poller", Some("exit 1\nno token".to_string())));
+        assert_eq!(model.faults(), [("poller", "exit 1 no token".to_string())]);
+        assert!(model.set_fault("poller", Some("exit 2".to_string())));
+        assert!(model.set_fault("poller", None));
+        assert!(model.faults().is_empty());
+    }
+}

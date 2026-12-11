@@ -1,0 +1,95 @@
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "git-obs",
+    version,
+    about = "GitHub status for the repositories you track, as a bar in every Rex tab",
+    arg_required_else_help = true
+)]
+pub struct Cli {
+    #[arg(
+        long,
+        global = true,
+        env = "GIT_TOOLS_HOME",
+        help = "State directory (default ~/.git_tools)"
+    )]
+    pub home: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    #[command(about = "Track the repository in DIR (default: the current directory)")]
+    Add(AddArgs),
+    #[command(about = "Stop tracking a repository")]
+    Rm(RmArgs),
+    #[command(about = "List tracked repositories")]
+    List,
+    #[command(about = "Print the last polled status of every tracked repository")]
+    Status(StatusArgs),
+    #[command(about = "Poll GitHub and keep ~/.git_tools/state.json current")]
+    Poll(PollArgs),
+    #[command(about = "Draw the status bar in this Rex pane")]
+    Bar,
+    #[command(about = "Add a bar to every tab the Rex app opens and keep it at its minimum height")]
+    Rexd,
+    #[command(about = "Add a bar to the current Rex tab")]
+    Attach,
+    #[command(about = "Move keyboard focus to the bar in the current Rex tab")]
+    Focus,
+    #[command(about = "Run one of the bar's floating windows")]
+    Popup(PopupArgs),
+    #[command(about = "Check GitHub credentials, the request budget, and the Rex connection")]
+    Doctor,
+    #[command(about = "Rebuild and reinstall git-obs from its source checkout")]
+    Update,
+}
+
+#[derive(Args)]
+pub struct AddArgs {
+    #[arg(value_name = "DIR", help = "A directory inside the repository")]
+    pub dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct RmArgs {
+    #[arg(value_name = "OWNER/NAME")]
+    pub slug: String,
+}
+
+#[derive(Args)]
+pub struct StatusArgs {
+    #[arg(long, help = "Print the state as JSON")]
+    pub json: bool,
+}
+
+#[derive(Args)]
+pub struct PollArgs {
+    #[arg(long, help = "Refresh once and exit")]
+    pub once: bool,
+}
+
+#[derive(Args)]
+pub struct PopupArgs {
+    #[command(subcommand)]
+    pub popup: Popup,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum Popup {
+    #[command(about = "Build progress of the trunk's newest commit, with times")]
+    Runs { slug: String },
+    #[command(about = "Pick from the open issues")]
+    Issues { slug: String },
+    #[command(about = "Pick from the open pull requests")]
+    Prs { slug: String },
+    #[command(about = "Show a pull request's files, then approve and merge it")]
+    Merge { slug: String, number: u64 },
+    #[command(about = "Show a pull request's files, then approve it")]
+    Approve { slug: String, number: u64 },
+}

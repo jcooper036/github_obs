@@ -1,0 +1,76 @@
+# gh-tools
+
+GitHub from the command line.
+
+## git-obs
+
+A status bar at the bottom of every Rex tab. It shows the trunk build of every tracked repository, and for the repository the focused pane is in: open issues, open pull requests, and a dot per pull request that is yours or waiting on your review.
+
+### Install
+
+```bash
+cargo install --path ~/dotfiles/gh-tools/git-obs
+rex config check && rex config reload
+```
+
+`rex/init.lua` starts `git-obs rexd` and binds `ctrl+a>g`. `git-obs update` reinstalls from the checkout it was built from. `git-obs doctor` checks the token, Rex and the last poll.
+
+Set Rex's pane headers to Hidden (Settings > Interface > Panes). Rex will not make a pane shorter than about 105 px, so the bar is 7 rows; with headers shown it loses two of them.
+
+### Tracked repositories live in `~/.git_tools`, not in dotfiles
+
+```bash
+git-obs add ~/some/checkout
+git-obs add --slug owner/name
+```
+
+`--slug` tracks a repository that is not cloned on this machine. `logins` in `~/.git_tools/config.toml` lists other accounts whose pull requests count as yours, such as a bot.
+
+### One poller serves every bar
+
+The first bar starts `git-obs poll`. It writes `~/.git_tools/state.json` and every bar reads that file, so the number of tabs does not change the number of GitHub requests. The poller exits ten minutes after the last bar closes.
+
+### Polling stays under 5% of GitHub's hourly limits
+
+Every 10 seconds the poller asks GitHub whether each repository's workflow runs or pull request list changed, using conditional requests that are free when the answer is no. Only a change, or a minute without one, triggers the full query, which costs one GraphQL point. When no tab with a bar has seen a focus change or a key for five minutes, the checks drop to once a minute and the full query to once every ten. A ledger caps both kinds of request at `hourly_budget` per hour and the bar says when it is throttled.
+
+### The bar follows the focused pane
+
+The directory of the pane's foreground process decides the repository, so a worktree under a tracked checkout counts as that repository. `ctrl+a>g` moves focus to the bar and Esc returns to the pane you came from.
+
+### Dot colours, highest priority first
+
+| Dot | Meaning |
+| --- | --- |
+| orange | merge conflict |
+| white | draft |
+| red | build failing |
+| red ring | changes requested |
+| yellow, pulsing | building |
+| blue | approved |
+| green | ready, build passing |
+| diamond | queued to merge when green |
+
+A pull request that requests your review is in RevReq and nowhere else until you review it.
+
+### Keys
+
+| Item | Key | Effect |
+| --- | --- | --- |
+| trunk, failing | Enter | agent pane: investigate, fix, open a pull request |
+| trunk, otherwise | Enter | floating build timeline |
+| Issues, PRs | Enter | floating picker; Enter shows the item |
+| any dot | Enter | agent pane in the pull request's worktree: fix the build or conflicts and push |
+| any dot | `r` | agent pane: review and post it as a comment |
+| MyPRs dot | `m` | file manifest, then approve and squash-merge |
+| RevReq dot | `a` | file manifest, then approve |
+
+Agent panes open as a column on the right. Acting again on something that still has an agent pane focuses that pane.
+
+### Merges are pinned to the commit you saw
+
+`m` merges with `--match-head-commit`, so a push after the manifest was shown is not merged. A building pull request is approved and then merged by GitHub auto-merge when a required check is pending, otherwise by the poller once it is green and unchanged. Draft, failing and changes-requested pull requests need `force` typed out. A conflicted one cannot be merged from the bar.
+
+### Approvals come from your own `gh` login
+
+The bar and its floating windows run in your terminal's environment. Agent panes run `agent` from the config through an interactive shell, so they get whatever identity your shell gives that command.

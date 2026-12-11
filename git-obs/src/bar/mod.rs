@@ -186,7 +186,12 @@ impl<'a> App<'a> {
         let outcome = self.tracker.refresh();
         self.fault("view", outcome);
         let focused = self.tracker.focus().bar_focused;
-        self.dirty |= self.model.set_focused(focused);
+        if self.model.set_focused(focused) {
+            self.dirty = true;
+            if focused {
+                self.model.clear_notice();
+            }
+        }
         self.directory.expire();
     }
 
@@ -213,7 +218,7 @@ impl<'a> App<'a> {
         if mem::take(&mut self.view_stale) {
             self.refresh_view();
         }
-        if self.directory.due() {
+        if !self.tracker.focus().hidden && self.directory.due() {
             self.resolve();
         }
         self.dirty |= self.model.observe_clock(Utc::now());

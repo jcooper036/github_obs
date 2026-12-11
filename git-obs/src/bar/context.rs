@@ -12,6 +12,7 @@ pub struct Focus {
     pub window_id: Option<String>,
     pub target: Option<String>,
     pub bar_focused: bool,
+    pub hidden: bool,
 }
 
 fn is_tiled(window: &Window, block_id: &str) -> bool {
@@ -28,6 +29,8 @@ impl Focus {
         if self.window_id.as_deref() != Some(&window.window_id) {
             self.window_id = Some(window.window_id.clone());
         }
+        let shown = view.active_window_id.as_deref();
+        self.hidden = shown.is_some_and(|id| id != window.window_id);
         let focused = window.focused_block_id.as_deref();
         self.bar_focused = focused == Some(bar_block);
         let pane = focused.filter(|id| *id != bar_block && is_tiled(window, id));
@@ -249,6 +252,21 @@ mod tests {
         focus.observe(&view(Value::Null, &[]), BAR);
         assert_eq!(focus.target, None);
         assert!(!focus.bar_focused);
+    }
+
+    #[test]
+    fn a_bar_in_a_background_tab_is_hidden() {
+        let mut focus = Focus::default();
+        let mut view = view(json!("block:a"), &[]);
+        focus.observe(&view, BAR);
+        assert!(!focus.hidden);
+        view.active_window_id = Some("window:0".to_string());
+        focus.observe(&view, BAR);
+        assert!(focus.hidden);
+        assert_eq!(focus.target.as_deref(), Some("block:a"));
+        view.active_window_id = None;
+        focus.observe(&view, BAR);
+        assert!(!focus.hidden);
     }
 
     #[test]

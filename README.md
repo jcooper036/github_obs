@@ -36,7 +36,7 @@ Every 10 seconds the poller asks GitHub whether each repository's workflow runs 
 
 ### The bar follows the focused pane
 
-The directory of the pane's foreground process decides the repository, so a worktree under a tracked checkout counts as that repository. `ctrl+a>g` moves focus to the bar and Esc returns to the pane you came from.
+The directory of the pane's foreground process decides the repository, so a worktree under a tracked checkout counts as that repository. `ctrl+a>g` moves focus to the bar, reopening it across the bottom of the tab if it was closed, and Esc returns to the pane you came from.
 
 ### Dot colours, highest priority first
 
@@ -60,12 +60,16 @@ A pull request that requests your review is in RevReq and nowhere else until you
 | trunk, failing | Enter | agent pane: investigate, fix, open a pull request |
 | trunk, otherwise | Enter | floating build timeline |
 | Issues, PRs | Enter | floating picker; Enter shows the item |
-| any dot | Enter | agent pane in the pull request's worktree: fix the build or conflicts and push |
+| any dot | Enter | agent pane in the pull request's worktree: make the changes reviews asked for, fix the build and conflicts, push |
 | any dot | `r` | agent pane: review and post it as a comment |
 | MyPRs dot | `m` | file manifest, then approve and squash-merge |
 | RevReq dot | `a` | file manifest, then approve |
 
-Agent panes open as a column on the right. Acting again on something that still has an agent pane focuses that pane.
+Arrow keys move between items and rows. Agent panes open as a column on the right. Acting again on something that still has an agent pane focuses that pane.
+
+### Opening an agent on a pull request means work on it
+
+The agent is told to do everything reviews requested, including requests that widen the pull request's scope, and may only report without changing anything when no review asks for anything, checks pass and there are no conflicts.
 
 ### Merges are pinned to the commit you saw
 

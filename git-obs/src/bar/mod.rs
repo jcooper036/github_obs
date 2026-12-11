@@ -277,6 +277,8 @@ impl<'a> App<'a> {
         match key {
             Key::Left => self.dirty |= self.model.step(-1),
             Key::Right => self.dirty |= self.model.step(1),
+            Key::Up => self.dirty |= self.model.climb(-1),
+            Key::Down => self.dirty |= self.model.climb(1),
             Key::Escape => self.leave(),
             _ => {
                 if let Some(action) = self.model.action(key) {

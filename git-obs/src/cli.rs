@@ -38,16 +38,33 @@ pub enum Command {
     Bar,
     #[command(about = "Add a bar to every tab the Rex app opens and keep it at its minimum height")]
     Rexd,
-    #[command(about = "Add a bar to the current Rex tab")]
-    Attach,
-    #[command(about = "Move keyboard focus to the bar in the current Rex tab")]
-    Focus,
+    #[command(about = "Add a bar across the bottom of a Rex tab")]
+    Attach(TabArgs),
+    #[command(about = "Move keyboard focus to a Rex tab's bar, adding the bar if the tab has none")]
+    Focus(TabArgs),
     #[command(about = "Run one of the bar's floating windows")]
     Popup(PopupArgs),
     #[command(about = "Check GitHub credentials, the request budget, and the Rex connection")]
     Doctor,
     #[command(about = "Rebuild and reinstall git-obs from its source checkout")]
     Update,
+}
+
+#[derive(Args)]
+pub struct TabArgs {
+    #[arg(
+        long,
+        value_name = "SESSION",
+        help = "Session id (default: this pane's session)"
+    )]
+    pub session: Option<String>,
+    #[arg(
+        long,
+        value_name = "WINDOW",
+        requires = "session",
+        help = "Tab id (default with --session: its active tab)"
+    )]
+    pub window: Option<String>,
 }
 
 #[derive(Args)]

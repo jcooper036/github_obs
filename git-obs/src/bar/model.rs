@@ -9,6 +9,7 @@ use super::input::Key;
 
 pub const STALE_SECONDS: i64 = 45;
 const COARSE_AFTER_SECONDS: i64 = 120;
+const ROWS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
@@ -23,6 +24,15 @@ impl Item {
         match (self, other) {
             (Self::Pr { number: left, .. }, Self::Pr { number: right, .. }) => left == right,
             _ => self == other,
+        }
+    }
+
+    fn row(&self) -> usize {
+        match self {
+            Self::Trunk { .. } => 0,
+            Self::Issues | Self::Prs => 1,
+            Self::Pr { group, .. } if *group == Group::RevReq => 3,
+            Self::Pr { .. } => 2,
         }
     }
 
@@ -220,6 +230,40 @@ impl Model {
         mem::replace(&mut self.selected, next) != next
     }
 
+    fn row_span(&self, row: usize) -> Option<(usize, usize)> {
+        let start = self.items.iter().position(|item| item.row() == row)?;
+        let len = self.items[start..]
+            .iter()
+            .take_while(|item| item.row() == row)
+            .count();
+        Some((start, len))
+    }
+
+    fn nearest_row(&self, from: usize, delta: isize) -> Option<(usize, usize)> {
+        let mut row = from;
+        loop {
+            row = row.checked_add_signed(delta).filter(|row| *row < ROWS)?;
+            if let Some(span) = self.row_span(row) {
+                return Some(span);
+            }
+        }
+    }
+
+    pub fn climb(&mut self, delta: isize) -> bool {
+        let Some(row) = self.selected_item().map(Item::row) else {
+            return false;
+        };
+        let Some((start, _)) = self.row_span(row) else {
+            return false;
+        };
+        let Some((target, len)) = self.nearest_row(row, delta) else {
+            return false;
+        };
+        let offset = self.selected - start;
+        let next = target + offset.min(len - 1);
+        mem::replace(&mut self.selected, next) != next
+    }
+
     pub fn action(&self, key: Key) -> Option<Action> {
         let item = self.selected_item()?;
         let slug = match item {
@@ -381,6 +425,27 @@ mod tests {
     }
 
     #[test]
+    fn up_and_down_move_between_rows_keeping_the_position() {
+        let mut model = model();
+        assert!(!model.climb(-1));
+        assert!(model.climb(1));
+        assert_eq!(model.selected_item(), Some(&Item::Issues));
+        model.step(1);
+        assert!(model.climb(1));
+        assert_eq!(model.selected_item(), Some(&dot(5, Group::Mine)));
+        model.step(1);
+        assert!(model.climb(1));
+        assert_eq!(model.selected_item(), Some(&dot(9, Group::RevReq)));
+        assert!(!model.climb(1));
+        assert!(model.climb(-1));
+        assert_eq!(model.selected_item(), Some(&dot(5, Group::Mine)));
+        assert!(model.climb(-1));
+        assert_eq!(model.selected_item(), Some(&Item::Prs));
+        assert!(model.climb(-1));
+        assert_eq!(model.selected_item(), Some(&trunk("acme/gadgets")));
+    }
+
+    #[test]
     fn enter_on_trunk_and_counts() {
         let slug = || WIDGETS.to_string();
         assert_eq!(
@@ -464,7 +529,15 @@ mod tests {
 
     #[test]
     fn movement_and_escape_never_produce_an_action() {
-        for key in [Key::Left, Key::Right, Key::Escape, Key::Quit] {
+        let inert = [
+            Key::Left,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+            Key::Escape,
+            Key::Quit,
+        ];
+        for key in inert {
             assert_eq!(action_on(&dot(5, Group::Mine), key), None);
         }
     }

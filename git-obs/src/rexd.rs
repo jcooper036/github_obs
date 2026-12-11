@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 
+use crate::cli::TabArgs;
 use crate::home::Home;
 use crate::layout;
-use crate::rexctl::{self, Event, View, Window};
+use crate::rexctl::{self, Event, Window};
 
 const SETTLE: Duration = Duration::from_millis(250);
 const RECONNECT: Duration = Duration::from_secs(5);
@@ -181,34 +182,50 @@ pub fn run(home: &Home) -> Result<()> {
     }
 }
 
-fn own_window() -> Result<(String, View, String)> {
-    let me = rexctl::whoami()?;
-    let session = me.session_id.context("not running inside a Rex pane")?;
-    let window_id = me.window_id.context("this pane is not in a Rex tab")?;
-    let view = rexctl::view(&session)?;
-    Ok((session, view, window_id))
+fn tab(args: &TabArgs) -> Result<(String, String)> {
+    let Some(session) = &args.session else {
+        let me = rexctl::whoami()?;
+        let session = me.session_id.context("not running inside a Rex pane")?;
+        let window_id = me.window_id.context("this pane is not in a Rex tab")?;
+        return Ok((session, window_id));
+    };
+    let window_id = match &args.window {
+        Some(window_id) => window_id.clone(),
+        None => rexctl::view(session)?
+            .active_window_id
+            .context("the session has no active tab")?,
+    };
+    Ok((session.clone(), window_id))
 }
 
-pub fn attach() -> Result<()> {
-    let (session, view, window_id) = own_window()?;
+fn ensure_bar(session: &str, window_id: &str) -> Result<(String, bool)> {
+    let view = rexctl::view(session)?;
     let window = view
-        .window(&window_id)
-        .context("this tab is not in the session view")?;
-    if layout::add_bar(&session, window)?.is_none() {
+        .window(window_id)
+        .context("the tab is not in the session view")?;
+    if let Some(bar) = window.bar() {
+        return Ok((bar.block_id.clone(), false));
+    }
+    let block =
+        layout::add_bar(session, window)?.context("the tab has no pane to put a bar under")?;
+    thread::sleep(SETTLE);
+    let view = rexctl::view(session)?;
+    let window = view.window(window_id).context("the tab closed")?;
+    layout::pin_bar(session, window)?;
+    Ok((block, true))
+}
+
+pub fn attach(args: &TabArgs) -> Result<()> {
+    let (session, window_id) = tab(args)?;
+    let (_, created) = ensure_bar(&session, &window_id)?;
+    if !created {
         bail!("this tab already has a bar");
     }
-    thread::sleep(SETTLE);
-    let view = rexctl::view(&session)?;
-    let window = view.window(&window_id).context("this tab closed")?;
-    layout::pin_bar(&session, window)?;
     Ok(())
 }
 
-pub fn focus() -> Result<()> {
-    let (session, view, window_id) = own_window()?;
-    let bar = view
-        .window(&window_id)
-        .and_then(Window::bar)
-        .context("this tab has no bar; run `git-obs attach`")?;
-    rexctl::focus_block(&session, &bar.block_id)
+pub fn focus(args: &TabArgs) -> Result<()> {
+    let (session, window_id) = tab(args)?;
+    let (block, _) = ensure_bar(&session, &window_id)?;
+    rexctl::focus_block(&session, &block)
 }

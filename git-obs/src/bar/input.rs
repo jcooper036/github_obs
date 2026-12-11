@@ -4,6 +4,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 pub enum Key {
     Left,
     Right,
+    Up,
+    Down,
     Enter,
     Merge,
     Review,
@@ -22,6 +24,8 @@ pub fn read(event: &KeyEvent) -> Option<Key> {
     match event.code {
         KeyCode::Left | KeyCode::Char('h') => Some(Key::Left),
         KeyCode::Right | KeyCode::Char('l') => Some(Key::Right),
+        KeyCode::Up | KeyCode::Char('k') => Some(Key::Up),
+        KeyCode::Down | KeyCode::Char('j') => Some(Key::Down),
         KeyCode::Enter => Some(Key::Enter),
         KeyCode::Esc => Some(Key::Escape),
         KeyCode::Char('m') => Some(Key::Merge),
@@ -45,6 +49,10 @@ mod tests {
         assert_eq!(read(&press(KeyCode::Char('h'))), Some(Key::Left));
         assert_eq!(read(&press(KeyCode::Right)), Some(Key::Right));
         assert_eq!(read(&press(KeyCode::Char('l'))), Some(Key::Right));
+        assert_eq!(read(&press(KeyCode::Up)), Some(Key::Up));
+        assert_eq!(read(&press(KeyCode::Char('k'))), Some(Key::Up));
+        assert_eq!(read(&press(KeyCode::Down)), Some(Key::Down));
+        assert_eq!(read(&press(KeyCode::Char('j'))), Some(Key::Down));
     }
 
     #[test]

@@ -80,18 +80,28 @@ pub fn trunk_prompt(slug: &str, branch: &str, sha: &str) -> String {
 
 pub fn fix_prompt(slug: &str, number: u64, branch: &str) -> String {
     format!(
-        "Pull request #{number} in {slug}.\n\n\
+        "Work on pull request #{number} in {slug} until nothing is left to do on it.\n\n\
          Repository: {slug}\n\
          Pull request: #{number}\n\
          Branch: {branch}\n\
          You are in the git worktree that has {branch} checked out.\n\n\
-         Read the pull request first:\n\n    \
+         Read the pull request, its reviews and its inline review comments first:\n\n    \
          gh pr view {number} -R {slug} --comments\n    \
+         gh api repos/{slug}/pulls/{number}/reviews\n    \
+         gh api repos/{slug}/pulls/{number}/comments\n    \
          gh pr checks {number} -R {slug}\n    \
-         gh pr view {number} -R {slug} --json mergeable,mergeStateStatus\n\n\
-         If its build is failing or it has merge conflicts, fix them and push to the pull \
-         request's branch ({branch}). Otherwise change nothing and report what state the pull \
-         request is in.\n"
+         gh pr view {number} -R {slug} --json mergeable,mergeStateStatus,reviewDecision\n\n\
+         Then do every one of these that applies and push to the pull request's branch \
+         ({branch}):\n\n\
+         - A review requested changes or left comments: make every change that was asked for. \
+         The reviewer owns this repository and asked because they want it done. A requested \
+         change that goes beyond the pull request's original scope is still part of this work; \
+         do not decline it or defer it to another pull request.\n\
+         - Checks are failing: fix what fails.\n\
+         - It has merge conflicts: resolve them.\n\n\
+         You were opened on this pull request to change it. Reporting its state without \
+         changing anything is only right when no review asks for anything, every check passes \
+         and it has no conflicts.\n"
     )
 }
 
@@ -187,8 +197,12 @@ mod tests {
         let fix = fix_prompt("acme/widgets", 42, "fix/login");
         assert!(fix.contains("acme/widgets"));
         assert!(fix.contains("gh pr view 42 -R acme/widgets"));
+        assert!(fix.contains("gh api repos/acme/widgets/pulls/42/comments"));
         assert!(fix.contains("push to the pull request's branch (fix/login)"));
-        assert!(fix.contains("report what state"));
+        assert!(fix.contains("make every change that was asked for"));
+        assert!(
+            fix.contains("beyond the pull request's original scope is still part of this work")
+        );
 
         let review = review_prompt("acme/widgets", 42, "fix/login");
         assert!(review.contains("gh pr diff 42 -R acme/widgets"));

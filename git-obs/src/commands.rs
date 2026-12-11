@@ -30,8 +30,8 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Poll(args) => poller::run(&home, args.once),
         Command::Bar => bar::run(&home),
         Command::Rexd => rexd::run(&home),
-        Command::Attach => rexd::attach(),
-        Command::Focus => rexd::focus(),
+        Command::Attach(args) => rexd::attach(&args),
+        Command::Focus(args) => rexd::focus(&args),
         Command::Popup(args) => actions::popup(&home, args.popup),
         Command::Doctor => doctor(&home),
     }

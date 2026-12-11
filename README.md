@@ -64,12 +64,19 @@ A pull request that requests your review is in RevReq and nowhere else until you
 | any dot | `r` | agent pane: review and post it as a comment |
 | MyPRs dot | `m` | file manifest, then approve and squash-merge |
 | RevReq dot | `a` | file manifest, then approve |
+| any dot | `v`, then left/right | select a run of dots in the group; shift+left/right does the same |
+| any dot | `*` | select every dot in the group with the same colour |
+| selection | Enter, `r` | one agent pane for all of them, started in the repository checkout |
 
 Arrow keys move between items and rows. Agent panes open as a column on the right. Acting again on something that still has an agent pane focuses that pane.
 
 ### Opening an agent on a pull request means work on it
 
-The agent is told to do everything reviews requested, including requests that widen the pull request's scope, and may only report without changing anything when no review asks for anything, checks pass and there are no conflicts.
+The agent is told to do everything reviews requested, including requests that widen the pull request's scope, and may only report without changing anything when no review asks for anything, checks pass and there are no conflicts. It is given the state the bar showed and told to test for conflicts with `git merge-tree` against the base branch, because GitHub's `mergeable` is stale right after the base moves.
+
+### A selection is one piece of work
+
+A selection stays inside one group. Its agent gets every pull request's branch and worktree, is told to find what they have in common before changing any of them, and reports which ones change the same files, since merging one of those makes the others conflict again. `m` and `a` do nothing on a selection: each merge shows its own files and is pinned to its own commit. Esc clears the selection.
 
 ### Merges are pinned to the commit you saw
 

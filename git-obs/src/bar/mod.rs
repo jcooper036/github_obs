@@ -117,6 +117,7 @@ struct App<'a> {
     activity: Every,
     view_stale: bool,
     dirty: bool,
+    pending: Option<Action>,
 }
 
 impl<'a> App<'a> {
@@ -140,6 +141,7 @@ impl<'a> App<'a> {
             activity: Every::new(ACTIVITY),
             view_stale: true,
             dirty: true,
+            pending: None,
             session,
             bar_block,
         }
@@ -255,9 +257,28 @@ impl<'a> App<'a> {
     fn dispatch(&mut self, action: &Action) {
         let outcome = self.perform(action);
         let touched = self.home.touch(&self.home.refresh_path());
-        if let Err(err) = outcome.and(touched) {
-            self.model.set_notice(format!("{err:#}"));
+        self.model.set_busy(None);
+        match outcome.and(touched) {
+            Ok(()) => {
+                self.model.clear_selection();
+            }
+            Err(err) => self.model.set_notice(format!("{err:#}")),
         }
+        self.dirty = true;
+    }
+
+    fn queue(&mut self, action: Action) {
+        let wait = match &action {
+            Action::PrOpen { number, .. } | Action::PrReview { number, .. } => {
+                Some(format!("preparing the worktree for #{number}…"))
+            }
+            Action::PrsOpen { numbers, .. } | Action::PrsReview { numbers, .. } => {
+                Some(format!("preparing {} worktrees…", numbers.len()))
+            }
+            _ => None,
+        };
+        self.model.set_busy(wait);
+        self.pending = Some(action);
         self.dirty = true;
     }
 
@@ -279,10 +300,15 @@ impl<'a> App<'a> {
             Key::Right => self.dirty |= self.model.step(1),
             Key::Up => self.dirty |= self.model.climb(-1),
             Key::Down => self.dirty |= self.model.climb(1),
+            Key::ExtendLeft => self.dirty |= self.model.extend(-1),
+            Key::ExtendRight => self.dirty |= self.model.extend(1),
+            Key::Select => self.dirty |= self.model.toggle_selecting(),
+            Key::SelectAlike => self.dirty |= self.model.select_alike(),
+            Key::Escape if self.model.clear_selection() => self.dirty = true,
             Key::Escape => self.leave(),
             _ => {
                 if let Some(action) = self.model.action(key) {
-                    self.dispatch(&action);
+                    self.queue(action);
                 }
             }
         }
@@ -300,6 +326,10 @@ impl<'a> App<'a> {
                     .context("drawing the bar")?;
                 shown_bright = bright;
                 self.dirty = false;
+            }
+            if let Some(action) = self.pending.take() {
+                self.dispatch(&action);
+                continue;
             }
             if !event::poll(TICK).context("waiting for input")? {
                 continue;

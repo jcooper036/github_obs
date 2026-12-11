@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::term::shell_quote;
 use crate::home::Home;
+use crate::state::{Mergeable, Pr, Review, Rollup};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -49,6 +50,25 @@ pub fn ensure(
     Ok(Outcome::Opened(block))
 }
 
+pub fn alias(
+    path: &Path,
+    keys: &[String],
+    block: &str,
+    exists: impl Fn(&str) -> Result<bool>,
+) -> Result<()> {
+    let mut registry = load(path)?;
+    for key in keys {
+        let taken = match registry.get(key) {
+            Some(current) if current != block => exists(current)?,
+            _ => false,
+        };
+        if !taken {
+            registry.insert(key.clone(), block.to_string());
+        }
+    }
+    save(path, &registry)
+}
+
 pub fn write_prompt(home: &Home, prompt: &str) -> Result<PathBuf> {
     let path = home
         .prompts_dir()
@@ -78,34 +98,157 @@ pub fn trunk_prompt(slug: &str, branch: &str, sha: &str) -> String {
     )
 }
 
-pub fn fix_prompt(slug: &str, number: u64, branch: &str) -> String {
+const WORK_RULES: &str = "- A review requested changes or left comments: make every change that \
+     was asked for. The reviewer owns this repository and asked because they want it done. A \
+     requested change that goes beyond the pull request's original scope is still part of this \
+     work; do not decline it or defer it to another pull request.\n\
+     - Checks are failing: fix what fails.\n\
+     - The merge-tree check shows conflicts: merge the base branch in, resolve them, and run the \
+     tests for what you touched.\n";
+
+const CONFLICT_CHECK: &str = "GitHub computes `mergeable` lazily and it is often stale right \
+     after the base branch moves, so do not rely on it. Check for conflicts yourself, where \
+     <base> is the pull request's baseRefName:\n\n    \
+     git fetch origin\n    \
+     git merge-tree --write-tree --name-only HEAD origin/<base>\n\n\
+     A non-zero exit lists the conflicted files.\n";
+
+pub fn seen(pr: &Pr) -> String {
+    let merge = match pr.mergeable {
+        Mergeable::Conflicting => "merge conflicts",
+        Mergeable::Mergeable => "no merge conflicts",
+        Mergeable::Unknown => "merge state not computed",
+    };
+    let checks = match pr.rollup {
+        Rollup::Failure => "checks failing",
+        Rollup::Pending => "checks running",
+        Rollup::Success => "checks passing",
+        Rollup::None => "no checks",
+    };
+    let review = match pr.review {
+        Review::ChangesRequested => "changes requested",
+        Review::Approved => "approved",
+        Review::Required => "review required",
+        Review::None => "no review decision",
+    };
+    let facts = [
+        Some(merge),
+        Some(checks),
+        Some(review),
+        pr.is_draft.then_some("draft"),
+    ];
+    facts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub number: u64,
+    pub branch: String,
+    pub seen: String,
+    pub worktree: PathBuf,
+}
+
+impl Member {
+    pub fn new(pr: &Pr, worktree: PathBuf) -> Self {
+        Self {
+            number: pr.number,
+            branch: pr.head_ref.clone(),
+            seen: seen(pr),
+            worktree,
+        }
+    }
+}
+
+fn member_list(members: &[Member]) -> String {
+    let line = |member: &Member| {
+        format!(
+            "- #{}  branch {}  worktree {}  state when opened: {}\n",
+            member.number,
+            member.branch,
+            member.worktree.display(),
+            member.seen
+        )
+    };
+    members.iter().map(line).collect()
+}
+
+pub fn fix_prompt(slug: &str, pr: &Pr) -> String {
     format!(
         "Work on pull request #{number} in {slug} until nothing is left to do on it.\n\n\
          Repository: {slug}\n\
          Pull request: #{number}\n\
          Branch: {branch}\n\
+         State when this was opened from git-obs: {seen}\n\
          You are in the git worktree that has {branch} checked out.\n\n\
          Read the pull request, its reviews and its inline review comments first:\n\n    \
          gh pr view {number} -R {slug} --comments\n    \
          gh api repos/{slug}/pulls/{number}/reviews\n    \
          gh api repos/{slug}/pulls/{number}/comments\n    \
          gh pr checks {number} -R {slug}\n    \
-         gh pr view {number} -R {slug} --json mergeable,mergeStateStatus,reviewDecision\n\n\
+         gh pr view {number} -R {slug} --json baseRefName,mergeable,mergeStateStatus,reviewDecision\n\n\
+         {CONFLICT_CHECK}\n\
          Then do every one of these that applies and push to the pull request's branch \
          ({branch}):\n\n\
-         - A review requested changes or left comments: make every change that was asked for. \
-         The reviewer owns this repository and asked because they want it done. A requested \
-         change that goes beyond the pull request's original scope is still part of this work; \
-         do not decline it or defer it to another pull request.\n\
-         - Checks are failing: fix what fails.\n\
-         - It has merge conflicts: resolve them.\n\n\
+         {WORK_RULES}\n\
          You were opened on this pull request to change it. Reporting its state without \
          changing anything is only right when no review asks for anything, every check passes \
-         and it has no conflicts.\n"
+         and the merge-tree check is clean.\n",
+        number = pr.number,
+        branch = pr.head_ref,
+        seen = seen(pr),
     )
 }
 
-pub fn review_prompt(slug: &str, number: u64, branch: &str) -> String {
+pub fn batch_fix_prompt(slug: &str, members: &[Member]) -> String {
+    format!(
+        "Work on {count} pull requests in {slug} until nothing is left to do on any of them.\n\n\
+         Repository: {slug}\n\
+         Each pull request is already checked out in its own git worktree:\n\n\
+         {list}\n\
+         They were selected together, so expect a shared cause, such as a change on the default \
+         branch that all of them now conflict with. Before changing any of them, read all of \
+         them and the recent history of the default branch, and work out what they have in \
+         common so that you resolve them the same way.\n\n\
+         Read each pull request, its reviews, its inline review comments, its checks and \
+         whether it can merge:\n\n    \
+         gh pr view <number> -R {slug} --comments\n    \
+         gh api repos/{slug}/pulls/<number>/reviews\n    \
+         gh api repos/{slug}/pulls/<number>/comments\n    \
+         gh pr checks <number> -R {slug}\n    \
+         gh pr view <number> -R {slug} --json baseRefName,mergeable,mergeStateStatus,reviewDecision\n\n\
+         {CONFLICT_CHECK}\n\
+         Run that check in each worktree. Then, in that pull request's worktree, do every one of \
+         these that applies and push to its branch:\n\n\
+         {WORK_RULES}\n\
+         Each pull request is a separate piece of work: keep it in its own worktree, and hand \
+         each to its own sub-agent if you can run them.\n\n\
+         When you finish, say what you changed in each pull request, and name every pair of \
+         these pull requests that change the same files. Merging one of such a pair makes the \
+         other conflict again, so the order they are merged in matters.\n",
+        count = members.len(),
+        list = member_list(members),
+    )
+}
+
+pub fn batch_review_prompt(slug: &str, members: &[Member]) -> String {
+    format!(
+        "Review {count} pull requests in {slug}.\n\n\
+         Repository: {slug}\n\
+         Each pull request is already checked out in its own git worktree:\n\n\
+         {list}\n\
+         Read each one:\n\n    \
+         gh pr view <number> -R {slug} --comments\n    \
+         gh pr diff <number> -R {slug}\n\n\
+         Review each change, then post each review as a comment on its own pull request:\n\n    \
+         gh pr comment <number> -R {slug} --body-file <file>\n\n\
+         They were selected together: in each review, name the other pull requests in this list \
+         that change the same files. Do not push commits and do not approve or merge.\n",
+        count = members.len(),
+        list = member_list(members),
+    )
+}
+
+pub fn review_prompt(slug: &str, pr: &Pr) -> String {
     format!(
         "Review pull request #{number} in {slug}.\n\n\
          Repository: {slug}\n\
@@ -117,7 +260,9 @@ pub fn review_prompt(slug: &str, number: u64, branch: &str) -> String {
          gh pr diff {number} -R {slug}\n\n\
          Review the change, then post the review as a comment on the pull request:\n\n    \
          gh pr comment {number} -R {slug} --body-file <file>\n\n\
-         Do not push commits and do not approve or merge.\n"
+         Do not push commits and do not approve or merge.\n",
+        number = pr.number,
+        branch = pr.head_ref,
     )
 }
 
@@ -126,6 +271,24 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+    use crate::state::Group;
+
+    fn pr(number: u64, branch: &str, mergeable: Mergeable) -> Pr {
+        Pr {
+            number,
+            title: String::new(),
+            author: "alice".to_string(),
+            url: String::new(),
+            head_ref: branch.to_string(),
+            head_sha: String::new(),
+            is_draft: false,
+            mergeable,
+            review: Review::ChangesRequested,
+            rollup: Rollup::Success,
+            group: Group::Mine,
+            queued: false,
+        }
+    }
 
     #[test]
     fn a_live_block_is_reused_and_a_dead_one_replaced() {
@@ -194,7 +357,7 @@ mod tests {
 
     #[test]
     fn pull_request_prompts_carry_the_facts() {
-        let fix = fix_prompt("acme/widgets", 42, "fix/login");
+        let fix = fix_prompt("acme/widgets", &pr(42, "fix/login", Mergeable::Conflicting));
         assert!(fix.contains("acme/widgets"));
         assert!(fix.contains("gh pr view 42 -R acme/widgets"));
         assert!(fix.contains("gh api repos/acme/widgets/pulls/42/comments"));
@@ -204,10 +367,23 @@ mod tests {
             fix.contains("beyond the pull request's original scope is still part of this work")
         );
 
-        let review = review_prompt("acme/widgets", 42, "fix/login");
+        let review = review_prompt("acme/widgets", &pr(42, "fix/login", Mergeable::Mergeable));
         assert!(review.contains("gh pr diff 42 -R acme/widgets"));
         assert!(review.contains("gh pr comment 42 -R acme/widgets"));
         assert!(review.contains("Branch: fix/login"));
+    }
+
+    #[test]
+    fn the_agent_is_told_what_the_bar_saw_and_to_check_conflicts_locally() {
+        let fix = fix_prompt("acme/widgets", &pr(42, "fix/login", Mergeable::Conflicting));
+        assert!(fix.contains(
+            "State when this was opened from git-obs: merge conflicts, checks passing, changes requested"
+        ));
+        assert!(fix.contains("do not rely on it"));
+        assert!(fix.contains("git merge-tree --write-tree --name-only HEAD origin/<base>"));
+        assert!(fix.contains("baseRefName"));
+        let unknown = seen(&pr(1, "x", Mergeable::Unknown));
+        assert!(unknown.starts_with("merge state not computed"));
     }
 
     #[test]
@@ -215,5 +391,55 @@ mod tests {
         let command = command("omp", Path::new("/tmp/git tools/prompts/a.md"));
         assert_eq!(command[..2], ["/bin/zsh", "-lic"]);
         assert_eq!(command[2], "omp @'/tmp/git tools/prompts/a.md'");
+    }
+
+    #[test]
+    fn a_batch_pane_answers_for_its_members_unless_one_has_its_own_live_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agents.json");
+        ensure(
+            &path,
+            "pr:acme/widgets#7",
+            |_| Ok(true),
+            || Ok("block:solo".to_string()),
+        )
+        .unwrap();
+        let keys = [
+            "pr:acme/widgets#5".to_string(),
+            "pr:acme/widgets#7".to_string(),
+        ];
+        alias(&path, &keys, "block:batch", |block| {
+            Ok(block == "block:solo")
+        })
+        .unwrap();
+        let stored = load(&path).unwrap();
+        assert_eq!(stored["pr:acme/widgets#5"], "block:batch");
+        assert_eq!(stored["pr:acme/widgets#7"], "block:solo");
+        alias(&path, &keys, "block:batch", |_| Ok(false)).unwrap();
+        assert_eq!(load(&path).unwrap()["pr:acme/widgets#7"], "block:batch");
+    }
+
+    #[test]
+    fn batch_prompts_list_every_member_and_ask_for_overlaps() {
+        let member = |number: u64, branch: &str| {
+            let worktree = PathBuf::from("/src/widgets/.worktrees").join(branch);
+            Member::new(&pr(number, branch, Mergeable::Conflicting), worktree)
+        };
+        let members = [member(5, "fix/a"), member(7, "fix/b")];
+        let fix = batch_fix_prompt("acme/widgets", &members);
+        assert!(fix.contains("Work on 2 pull requests in acme/widgets"));
+        assert!(fix.contains(
+            "- #5  branch fix/a  worktree /src/widgets/.worktrees/fix/a  state when opened: merge conflicts, checks passing, changes requested\n"
+        ));
+        assert!(fix.contains("- #7  branch fix/b  worktree /src/widgets/.worktrees/fix/b  state"));
+        assert!(fix.contains("git merge-tree --write-tree --name-only HEAD origin/<base>"));
+        assert!(fix.contains("make every change that was asked for"));
+        assert!(fix.contains("work out what they have in common"));
+        assert!(fix.contains("change the same files"));
+        let review = batch_review_prompt("acme/widgets", &members);
+        assert!(review.contains("Review 2 pull requests in acme/widgets"));
+        assert!(review.contains("- #7  branch fix/b"));
+        assert!(review.contains("gh pr comment <number> -R acme/widgets"));
+        assert!(review.contains("Do not push commits"));
     }
 }

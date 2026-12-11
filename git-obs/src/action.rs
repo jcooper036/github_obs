@@ -11,6 +11,8 @@ pub enum Action {
     PrReview { slug: String, number: u64 },
     PrMerge { slug: String, number: u64 },
     PrApprove { slug: String, number: u64 },
+    PrsOpen { slug: String, numbers: Vec<u64> },
+    PrsReview { slug: String, numbers: Vec<u64> },
 }
 
 pub struct ActionCtx<'a> {

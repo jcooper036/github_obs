@@ -33,8 +33,10 @@ const TRUNK_FIX_KEYS: &str = "enter start a fix agent · esc back";
 const TRUNK_KEYS: &str = "enter build timeline · esc back";
 const ISSUES_KEYS: &str = "enter pick an issue · esc back";
 const PRS_KEYS: &str = "enter pick a pull request · esc back";
-const MINE_KEYS: &str = "enter open agent · m merge · r review · esc back";
-const REVREQ_KEYS: &str = "enter open agent · a approve · r review · esc back";
+const MINE_KEYS: &str = "enter open agent · m merge · r review · v/* select · esc back";
+const REVREQ_KEYS: &str = "enter open agent · a approve · r review · v/* select · esc back";
+const SELECTING_KEYS: &str = "←/→ extend · enter one agent · r one review · esc clear";
+const SELECTED_KEYS: &str = "enter one agent · r one review · esc clear";
 
 pub fn draw(model: &Model, bright: bool, area: Rect, buf: &mut Buffer) {
     let painter = Painter {
@@ -216,7 +218,11 @@ impl<'a> Painter<'a> {
             _ => DOT,
         };
         let chosen = matches!(self.cursor, Some(Item::Pr { number, .. }) if *number == pr.number);
-        Span::styled(glyph, self.mark(colour, chosen))
+        let style = self.mark(colour, chosen);
+        if self.cursor.is_some() && self.model.marked(pr.number) {
+            return Span::styled(glyph, style.add_modifier(Modifier::UNDERLINED));
+        }
+        Span::styled(glyph, style)
     }
 
     fn trunks(&self, named: bool) -> Vec<Span<'a>> {
@@ -376,9 +382,32 @@ impl<'a> Painter<'a> {
         Line::from(spans)
     }
 
+    fn selection_line(&self) -> Option<Line<'a>> {
+        self.cursor?;
+        let marks = self.model.marks();
+        let selecting = self.model.selecting();
+        if marks.is_empty() || (marks.len() == 1 && !selecting) {
+            return None;
+        }
+        let numbers: Vec<String> = marks.iter().map(|number| format!("#{number}")).collect();
+        let info = format!("{} selected: {}", marks.len(), numbers.join(" "));
+        let keys = if selecting {
+            SELECTING_KEYS
+        } else {
+            SELECTED_KEYS
+        };
+        Some(self.item_line(info, keys))
+    }
+
     fn detail(&self) -> Line<'a> {
         if let Some(notice) = self.model.notice() {
             return Line::from(Span::styled(notice, RED));
+        }
+        if let Some(busy) = self.model.busy() {
+            return Line::from(Span::styled(busy, WHITE));
+        }
+        if let Some(line) = self.selection_line() {
+            return line;
         }
         match self.cursor.and_then(|item| self.describe(item)) {
             Some((info, keys)) => self.item_line(info, keys),
@@ -464,10 +493,10 @@ mod tests {
     fn compact_layout_fits_everything_on_one_row() {
         let expected = [
             "● ● │ widgets  12 Issues  6/5 PRs  MyPRs 3/2 ● ◆ ●  RevReq 2 ● ◉",
-            "#9 Change 9 · bob · passing, changes requested  enter open agent · a approve · r review · esc back",
+            "#9 Change 9 · bob · passing, changes requested  enter open agent · a approve · r review · v/* select · esc back",
             "",
         ];
-        assert_eq!(rows(&focused_on(&asked(9)), 100, 3), expected);
+        assert_eq!(rows(&focused_on(&asked(9)), 120, 3), expected);
         assert_eq!(rows(&model(), 100, 5)[1..], ["", "", "", ""]);
     }
 
@@ -510,10 +539,10 @@ mod tests {
         state.repos[0].prs[2].title = "Rewrite the whole parser from scratch".to_string();
         let mut model = focused_on(&mine(3));
         model.set_state(Some(state));
-        let line = rows(&model, 80, 7).pop().unwrap();
+        let line = rows(&model, 93, 7).pop().unwrap();
         assert_eq!(
             line,
-            "#3 Rewrite the whole parser f…  enter open agent · m merge · r review · esc back"
+            "#3 Rewrite the whole parser f…  enter open agent · m merge · r review · v/* select · esc back"
         );
     }
 
@@ -547,11 +576,11 @@ mod tests {
         );
         assert_eq!(
             detail(&focused_on(&mine(5))),
-            "#5 Change 5 · alice · building, review required, queued  enter open agent · m merge · r review · esc back"
+            "#5 Change 5 · alice · building, review required, queued  enter open agent · m merge · r review · v/* select · esc back"
         );
         assert_eq!(
             detail(&focused_on(&mine(7))),
-            "#7 Change 7 · alice · draft, passing, review required  enter open agent · m merge · r review · esc back"
+            "#7 Change 7 · alice · draft, passing, review required  enter open agent · m merge · r review · v/* select · esc back"
         );
     }
 
@@ -679,5 +708,30 @@ mod tests {
         let model = focused_on(&Item::Prs);
         assert!(reversed(&model, 20, 2));
         assert!(!reversed(&model, 9, 2));
+    }
+
+    #[test]
+    fn a_selection_is_underlined_and_listed_on_the_detail_line() {
+        let mut model = focused_on(&mine(3));
+        model.toggle_selecting();
+        model.step(1);
+        assert_eq!(
+            detail(&model),
+            "2 selected: #3 #5  ←/→ extend · enter one agent · r one review · esc clear"
+        );
+        let buffer = screen(&model, true, 80, 7);
+        let underlined = |x: &u16| buffer[(*x, 3)].modifier.contains(Modifier::UNDERLINED);
+        assert_eq!((0..80).filter(underlined).count(), 2);
+        model.set_focused(false);
+        let buffer = screen(&model, true, 80, 7);
+        let underlined = |x: &u16| buffer[(*x, 3)].modifier.contains(Modifier::UNDERLINED);
+        assert_eq!((0..80).filter(underlined).count(), 0);
+    }
+
+    #[test]
+    fn work_in_progress_replaces_the_detail_line() {
+        let mut model = focused_on(&mine(3));
+        model.set_busy(Some("preparing 2 worktrees…".to_string()));
+        assert_eq!(detail(&model), "preparing 2 worktrees…");
     }
 }

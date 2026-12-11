@@ -6,6 +6,10 @@ pub enum Key {
     Right,
     Up,
     Down,
+    ExtendLeft,
+    ExtendRight,
+    Select,
+    SelectAlike,
     Enter,
     Merge,
     Review,
@@ -21,7 +25,10 @@ pub fn read(event: &KeyEvent) -> Option<Key> {
     if event.modifiers.contains(KeyModifiers::CONTROL) {
         return (event.code == KeyCode::Char('c')).then_some(Key::Quit);
     }
+    let shifted = event.modifiers.contains(KeyModifiers::SHIFT);
     match event.code {
+        KeyCode::Left if shifted => Some(Key::ExtendLeft),
+        KeyCode::Right if shifted => Some(Key::ExtendRight),
         KeyCode::Left | KeyCode::Char('h') => Some(Key::Left),
         KeyCode::Right | KeyCode::Char('l') => Some(Key::Right),
         KeyCode::Up | KeyCode::Char('k') => Some(Key::Up),
@@ -31,6 +38,8 @@ pub fn read(event: &KeyEvent) -> Option<Key> {
         KeyCode::Char('m') => Some(Key::Merge),
         KeyCode::Char('r') => Some(Key::Review),
         KeyCode::Char('a') => Some(Key::Approve),
+        KeyCode::Char('v') => Some(Key::Select),
+        KeyCode::Char('*') => Some(Key::SelectAlike),
         _ => None,
     }
 }
@@ -77,5 +86,15 @@ mod tests {
         let release =
             KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Release);
         assert_eq!(read(&release), None);
+    }
+
+    #[test]
+    fn selection_keys_are_recognised() {
+        let shift = |code| KeyEvent::new(code, KeyModifiers::SHIFT);
+        assert_eq!(read(&shift(KeyCode::Left)), Some(Key::ExtendLeft));
+        assert_eq!(read(&shift(KeyCode::Right)), Some(Key::ExtendRight));
+        assert_eq!(read(&press(KeyCode::Char('v'))), Some(Key::Select));
+        assert_eq!(read(&shift(KeyCode::Char('*'))), Some(Key::SelectAlike));
+        assert_eq!(read(&press(KeyCode::Char('*'))), Some(Key::SelectAlike));
     }
 }

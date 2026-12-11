@@ -15,7 +15,7 @@ use crate::cli::Popup;
 use crate::config::short_name;
 use crate::gh;
 use crate::home::Home;
-use crate::state::{Repo, TrunkDot};
+use crate::state::{Pr, Repo, TrunkDot};
 use crate::{layout, rexctl, worktree};
 
 struct Brief {
@@ -44,7 +44,7 @@ fn launch(
     key: &str,
     label: &str,
     prepare: impl FnOnce() -> Result<Brief>,
-) -> Result<()> {
+) -> Result<String> {
     let open = || {
         let brief = prepare()?;
         let prompt = agent::write_prompt(ctx.home, &brief.prompt)?;
@@ -57,8 +57,11 @@ fn launch(
     };
     let exists = |block: &str| rexctl::block_exists(ctx.session, block);
     match agent::ensure(&ctx.home.agents_path(), key, exists, open)? {
-        agent::Outcome::Reused(block) => rexctl::focus_block(ctx.session, &block),
-        agent::Outcome::Opened(_) => Ok(()),
+        agent::Outcome::Reused(block) => {
+            rexctl::focus_block(ctx.session, &block)?;
+            Ok(block)
+        }
+        agent::Outcome::Opened(block) => Ok(block),
     }
 }
 
@@ -71,15 +74,16 @@ fn trunk(ctx: &ActionCtx, slug: &str) -> Result<()> {
         return float(ctx, slug, &["runs", slug]);
     };
     let label = format!("trunk {}", repo.name());
-    launch(ctx, &format!("trunk:{slug}"), &label, || {
+    let opened = launch(ctx, &format!("trunk:{slug}"), &label, || {
         Ok(Brief {
             prompt: agent::trunk_prompt(slug, &repo.trunk.branch, &repo.trunk.sha),
             cwd: repo.path.clone(),
         })
-    })
+    });
+    opened.map(|_| ())
 }
 
-type Prompt = fn(&str, u64, &str) -> String;
+type Prompt = fn(&str, &Pr) -> String;
 
 fn pr_agent(ctx: &ActionCtx, slug: &str, number: u64, role: &str, prompt: Prompt) -> Result<()> {
     let repo = repo(ctx, slug)?;
@@ -87,12 +91,54 @@ fn pr_agent(ctx: &ActionCtx, slug: &str, number: u64, role: &str, prompt: Prompt
         .pr(number)
         .with_context(|| format!("{slug}#{number} is not in the polled state"))?;
     let label = format!("{role} {}#{number}", repo.name());
-    launch(ctx, &format!("{role}:{slug}#{number}"), &label, || {
+    let opened = launch(ctx, &format!("{role}:{slug}#{number}"), &label, || {
         Ok(Brief {
-            prompt: prompt(slug, number, &pr.head_ref),
+            prompt: prompt(slug, pr),
             cwd: worktree::ensure(&repo.path, &pr.head_ref)?,
         })
-    })
+    });
+    opened.map(|_| ())
+}
+
+type BatchPrompt = fn(&str, &[agent::Member]) -> String;
+
+fn member(repo: &Repo, pr: &Pr) -> Result<agent::Member> {
+    let worktree = worktree::ensure(&repo.path, &pr.head_ref)?;
+    Ok(agent::Member::new(pr, worktree))
+}
+
+fn prs_agent(
+    ctx: &ActionCtx,
+    slug: &str,
+    numbers: &[u64],
+    role: &str,
+    prompt: BatchPrompt,
+) -> Result<()> {
+    let repo = repo(ctx, slug)?;
+    let find = |number: &u64| {
+        repo.pr(*number)
+            .with_context(|| format!("{slug}#{number} is not in the polled state"))
+    };
+    let prs: Vec<&Pr> = numbers.iter().map(find).collect::<Result<_>>()?;
+    let list: Vec<String> = numbers.iter().map(u64::to_string).collect();
+    let list = list.join("+");
+    let label = format!("{role} {}#{list}", repo.name());
+    let block = launch(ctx, &format!("{role}:{slug}#{list}"), &label, || {
+        let members: Vec<agent::Member> = prs
+            .iter()
+            .map(|pr| member(repo, pr))
+            .collect::<Result<_>>()?;
+        Ok(Brief {
+            prompt: prompt(slug, &members),
+            cwd: repo.path.clone(),
+        })
+    })?;
+    let keys: Vec<String> = numbers
+        .iter()
+        .map(|number| format!("{role}:{slug}#{number}"))
+        .collect();
+    let exists = |block: &str| rexctl::block_exists(ctx.session, block);
+    agent::alias(&ctx.home.agents_path(), &keys, &block, exists)
 }
 
 pub fn run(ctx: &ActionCtx, action: &Action) -> Result<()> {
@@ -107,6 +153,12 @@ pub fn run(ctx: &ActionCtx, action: &Action) -> Result<()> {
         Action::PrMerge { slug, number } => float(ctx, slug, &["merge", slug, &number.to_string()]),
         Action::PrApprove { slug, number } => {
             float(ctx, slug, &["approve", slug, &number.to_string()])
+        }
+        Action::PrsOpen { slug, numbers } => {
+            prs_agent(ctx, slug, numbers, "pr", agent::batch_fix_prompt)
+        }
+        Action::PrsReview { slug, numbers } => {
+            prs_agent(ctx, slug, numbers, "review", agent::batch_review_prompt)
         }
     }
 }

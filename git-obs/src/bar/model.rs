@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::mem;
 
 use chrono::{DateTime, Utc};
@@ -102,6 +103,20 @@ fn clean(text: String) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Selection {
+    group: Group,
+    anchor: Option<u64>,
+    numbers: BTreeSet<u64>,
+}
+
+fn pr_number(item: &Item) -> Option<u64> {
+    match item {
+        Item::Pr { number, .. } => Some(*number),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Model {
     state: Option<State>,
@@ -112,6 +127,8 @@ pub struct Model {
     notice: Option<String>,
     faults: Vec<(&'static str, String)>,
     stale_seconds: Option<i64>,
+    selection: Option<Selection>,
+    busy: Option<String>,
 }
 
 impl Model {
@@ -152,6 +169,33 @@ impl Model {
         self.stale_seconds
     }
 
+    pub fn busy(&self) -> Option<&str> {
+        self.busy.as_deref()
+    }
+
+    pub fn set_busy(&mut self, text: Option<String>) {
+        self.busy = text;
+    }
+
+    pub fn marked(&self, number: u64) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|selection| selection.numbers.contains(&number))
+    }
+
+    pub fn marks(&self) -> Vec<u64> {
+        self.selection
+            .as_ref()
+            .map(|selection| selection.numbers.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn selecting(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|selection| selection.anchor.is_some())
+    }
+
     pub fn set_state(&mut self, state: Option<State>) {
         let anchor = self.selected_item().cloned();
         self.state = state;
@@ -164,6 +208,7 @@ impl Model {
         }
         let trunk = |item: &&Item| matches!(item, Item::Trunk { .. });
         let anchor = self.selected_item().filter(trunk).cloned();
+        self.selection = None;
         self.context = context;
         self.rebuild(anchor);
         true
@@ -175,6 +220,28 @@ impl Model {
         let last = items.len().saturating_sub(1);
         self.selected = kept.unwrap_or(self.selected).min(last);
         self.items = items;
+        self.prune();
+    }
+
+    fn prune(&mut self) {
+        let Some(mut selection) = self.selection.take() else {
+            return;
+        };
+        let group = selection.group;
+        let present = |number: &u64| {
+            let wanted = Item::Pr {
+                number: *number,
+                group,
+            };
+            self.items.contains(&wanted)
+        };
+        selection.numbers.retain(present);
+        selection.anchor = selection
+            .anchor
+            .filter(|anchor| selection.numbers.contains(anchor));
+        if !selection.numbers.is_empty() {
+            self.selection = Some(selection);
+        }
     }
 
     pub fn set_focused(&mut self, focused: bool) -> bool {
@@ -224,10 +291,90 @@ impl Model {
         mem::replace(&mut self.stale_seconds, stale) != stale
     }
 
+    pub fn clear_selection(&mut self) -> bool {
+        self.selection.take().is_some()
+    }
+
+    fn begin(&mut self) -> bool {
+        let Some(Item::Pr { number, group }) = self.selected_item().cloned() else {
+            return false;
+        };
+        self.selection = Some(Selection {
+            group,
+            anchor: Some(number),
+            numbers: BTreeSet::from([number]),
+        });
+        true
+    }
+
+    pub fn toggle_selecting(&mut self) -> bool {
+        self.clear_selection() || self.begin()
+    }
+
+    fn stretch(&mut self, delta: isize) -> bool {
+        let anchor = self
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.anchor);
+        let anchor = anchor.and_then(|anchor| {
+            self.items
+                .iter()
+                .position(|item| pr_number(item) == Some(anchor))
+        });
+        let span = self
+            .selected_item()
+            .and_then(|item| self.row_span(item.row()));
+        let (Some(anchor), Some((start, len))) = (anchor, span) else {
+            return false;
+        };
+        let next = self
+            .selected
+            .saturating_add_signed(delta)
+            .clamp(start, start + len - 1);
+        let range = anchor.min(next)..=anchor.max(next);
+        let numbers: BTreeSet<u64> = self.items[range].iter().filter_map(pr_number).collect();
+        if let Some(selection) = &mut self.selection {
+            selection.numbers = numbers;
+        }
+        mem::replace(&mut self.selected, next) != next
+    }
+
+    pub fn extend(&mut self, delta: isize) -> bool {
+        if !self.selecting() && !self.begin() {
+            return self.step(delta);
+        }
+        self.stretch(delta);
+        true
+    }
+
+    pub fn select_alike(&mut self) -> bool {
+        let Some(Item::Pr { number, group }) = self.selected_item().cloned() else {
+            return false;
+        };
+        let Some(repo) = self.context_repo() else {
+            return false;
+        };
+        let Some(dot) = repo.pr(number).map(Pr::dot) else {
+            return false;
+        };
+        let alike = repo.group(group).filter(|pr| pr.dot() == dot);
+        let numbers: BTreeSet<u64> = alike.map(|pr| pr.number).collect();
+        self.selection = Some(Selection {
+            group,
+            anchor: None,
+            numbers,
+        });
+        true
+    }
+
     pub fn step(&mut self, delta: isize) -> bool {
+        if self.selecting() {
+            return self.stretch(delta);
+        }
+        let cleared = self.clear_selection();
         let last = self.items.len().saturating_sub(1);
         let next = self.selected.saturating_add_signed(delta).min(last);
-        mem::replace(&mut self.selected, next) != next
+        (mem::replace(&mut self.selected, next) != next) | cleared
     }
 
     fn row_span(&self, row: usize) -> Option<(usize, usize)> {
@@ -250,6 +397,11 @@ impl Model {
     }
 
     pub fn climb(&mut self, delta: isize) -> bool {
+        let cleared = self.clear_selection();
+        self.rise(delta) | cleared
+    }
+
+    fn rise(&mut self, delta: isize) -> bool {
         let Some(row) = self.selected_item().map(Item::row) else {
             return false;
         };
@@ -264,7 +416,20 @@ impl Model {
         mem::replace(&mut self.selected, next) != next
     }
 
+    fn batch(&self, key: Key, numbers: Vec<u64>) -> Option<Action> {
+        let slug = self.context.clone()?;
+        match key {
+            Key::Enter => Some(Action::PrsOpen { slug, numbers }),
+            Key::Review => Some(Action::PrsReview { slug, numbers }),
+            _ => None,
+        }
+    }
+
     pub fn action(&self, key: Key) -> Option<Action> {
+        let marks = self.marks();
+        if marks.len() > 1 {
+            return self.batch(key, marks);
+        }
         let item = self.selected_item()?;
         let slug = match item {
             Item::Trunk { slug } => slug.as_str(),
@@ -290,7 +455,7 @@ impl Model {
 mod tests {
     use super::*;
     use crate::bar::fixtures::{model, now, pr, repo, select, state, two_repos};
-    use crate::state::Rollup;
+    use crate::state::{Mergeable, Rollup};
     use chrono::Duration;
 
     const WIDGETS: &str = "acme/widgets";
@@ -587,5 +752,124 @@ mod tests {
         assert!(model.set_fault("poller", Some("exit 2".to_string())));
         assert!(model.set_fault("poller", None));
         assert!(model.faults().is_empty());
+    }
+
+    fn batch(numbers: &[u64]) -> Action {
+        Action::PrsOpen {
+            slug: WIDGETS.to_string(),
+            numbers: numbers.to_vec(),
+        }
+    }
+
+    #[test]
+    fn selecting_extends_within_the_group_and_stops_at_its_edge() {
+        let mut model = model();
+        select(&mut model, &dot(3, Group::Mine));
+        assert!(model.toggle_selecting());
+        assert_eq!(model.marks(), [3]);
+        model.step(1);
+        model.step(1);
+        assert_eq!(model.marks(), [3, 5, 7]);
+        assert!(!model.step(1));
+        assert_eq!(model.selected_item(), Some(&dot(7, Group::Mine)));
+        model.step(-1);
+        assert_eq!(model.marks(), [3, 5]);
+        assert_eq!(model.action(Key::Enter), Some(batch(&[3, 5])));
+        let review = Action::PrsReview {
+            slug: WIDGETS.to_string(),
+            numbers: vec![3, 5],
+        };
+        assert_eq!(model.action(Key::Review), Some(review));
+        assert_eq!(model.action(Key::Merge), None);
+        assert_eq!(model.action(Key::Approve), None);
+    }
+
+    #[test]
+    fn a_selection_can_grow_backwards_from_where_it_started() {
+        let mut model = model();
+        select(&mut model, &dot(7, Group::Mine));
+        model.toggle_selecting();
+        model.step(-1);
+        assert_eq!(model.marks(), [5, 7]);
+        model.step(-5);
+        assert_eq!(model.marks(), [3, 5, 7]);
+        assert_eq!(model.selected_item(), Some(&dot(3, Group::Mine)));
+    }
+
+    #[test]
+    fn shift_arrows_start_a_selection_and_other_movement_ends_it() {
+        let mut model = model();
+        select(&mut model, &dot(4, Group::RevReq));
+        assert!(model.extend(1));
+        assert_eq!(model.marks(), [4, 9]);
+        model.extend(-1);
+        model.extend(-1);
+        assert_eq!(model.marks(), [4]);
+        assert_eq!(model.selected_item(), Some(&dot(4, Group::RevReq)));
+        model.extend(1);
+        assert!(model.toggle_selecting());
+        assert!(model.marks().is_empty());
+        model.extend(1);
+        assert!(model.climb(-1));
+        assert!(model.marks().is_empty());
+        select(&mut model, &Item::Issues);
+        assert!(model.extend(1));
+        assert_eq!(model.selected_item(), Some(&Item::Prs));
+        assert!(model.marks().is_empty());
+        assert!(!model.toggle_selecting());
+    }
+
+    fn conflicted(number: u64, group: Group) -> Pr {
+        let mut pr = pr(number, group);
+        pr.mergeable = Mergeable::Conflicting;
+        pr
+    }
+
+    #[test]
+    fn select_alike_marks_every_dot_of_the_cursor_colour_in_its_group() {
+        let prs = vec![
+            conflicted(3, Group::Mine),
+            pr(5, Group::Mine),
+            conflicted(7, Group::Mine),
+            conflicted(4, Group::RevReq),
+        ];
+        let mut model = Model::default();
+        model.set_state(Some(state(vec![repo(WIDGETS, Rollup::Success, prs)])));
+        model.set_context(Some(WIDGETS.to_string()));
+        assert!(!model.select_alike());
+        select(&mut model, &dot(3, Group::Mine));
+        assert!(model.select_alike());
+        assert_eq!(model.marks(), [3, 7]);
+        assert!(!model.selecting());
+        assert_eq!(model.action(Key::Enter), Some(batch(&[3, 7])));
+        assert!(model.step(1));
+        assert!(model.marks().is_empty());
+        assert_eq!(model.selected_item(), Some(&dot(5, Group::Mine)));
+    }
+
+    #[test]
+    fn a_lone_mark_acts_like_the_cursor() {
+        let mut model = model();
+        select(&mut model, &dot(3, Group::Mine));
+        model.toggle_selecting();
+        let merge = Action::PrMerge {
+            slug: WIDGETS.to_string(),
+            number: 3,
+        };
+        assert_eq!(model.action(Key::Merge), Some(merge));
+    }
+
+    #[test]
+    fn a_selection_drops_pull_requests_that_leave_the_group() {
+        let mut model = model();
+        select(&mut model, &dot(3, Group::Mine));
+        model.toggle_selecting();
+        model.step(2);
+        assert_eq!(model.marks(), [3, 5, 7]);
+        let prs = vec![pr(3, Group::Mine), pr(7, Group::RevReq)];
+        model.set_state(Some(state(vec![repo(WIDGETS, Rollup::Success, prs)])));
+        assert_eq!(model.marks(), [3]);
+        model.set_context(None);
+        assert!(model.marks().is_empty());
     }
 }

@@ -2,6 +2,8 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 
+use crate::config::Config;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     NoState,
@@ -70,6 +72,42 @@ pub fn heartbeat_expired(
     let alive_at = heartbeat.map_or(started, |beat| beat.max(started));
     now.duration_since(alive_at)
         .is_ok_and(|quiet| quiet >= limit)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cadence {
+    pub idle: bool,
+    pub poll_seconds: u64,
+    pub full_refresh_seconds: u64,
+}
+
+impl Cadence {
+    pub fn active(config: &Config) -> Self {
+        Self {
+            idle: false,
+            poll_seconds: config.poll_seconds,
+            full_refresh_seconds: config.full_refresh_seconds,
+        }
+    }
+
+    pub fn idle(config: &Config) -> Self {
+        Self {
+            idle: true,
+            poll_seconds: config.idle_poll_seconds,
+            full_refresh_seconds: config.idle_full_refresh_seconds,
+        }
+    }
+}
+
+pub fn cadence(config: &Config, activity: Option<SystemTime>, now: SystemTime) -> Cadence {
+    let limit = Duration::from_secs(config.idle_after_seconds);
+    let recent =
+        activity.is_some_and(|at| now.duration_since(at).map_or(true, |quiet| quiet < limit));
+    if recent {
+        Cadence::active(config)
+    } else {
+        Cadence::idle(config)
+    }
 }
 
 #[cfg(test)]
@@ -207,5 +245,29 @@ mod tests {
             after(600),
             limit
         ));
+    }
+
+    #[test]
+    fn polling_slows_once_activity_goes_quiet() {
+        let config = Config::default();
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let later = |seconds: u64| start + Duration::from_secs(seconds);
+        assert_eq!(
+            cadence(&config, Some(start), later(299)),
+            Cadence::active(&config)
+        );
+        assert_eq!(
+            cadence(&config, Some(start), later(300)),
+            Cadence::idle(&config)
+        );
+        assert_eq!(cadence(&config, None, later(0)), Cadence::idle(&config));
+        assert_eq!(
+            cadence(&config, Some(later(5)), later(0)),
+            Cadence::active(&config)
+        );
+        assert!(
+            Cadence::idle(&config).full_refresh_seconds
+                > Cadence::active(&config).full_refresh_seconds
+        );
     }
 }

@@ -30,6 +30,9 @@ pub struct Config {
     pub logins: Vec<String>,
     pub poll_seconds: u64,
     pub full_refresh_seconds: u64,
+    pub idle_after_seconds: u64,
+    pub idle_poll_seconds: u64,
+    pub idle_full_refresh_seconds: u64,
     pub hourly_budget: u32,
     pub repos: Vec<RepoEntry>,
 }
@@ -41,6 +44,9 @@ impl Default for Config {
             logins: Vec::new(),
             poll_seconds: 10,
             full_refresh_seconds: 60,
+            idle_after_seconds: 300,
+            idle_poll_seconds: 60,
+            idle_full_refresh_seconds: 600,
             hourly_budget: 250,
             repos: Vec::new(),
         }

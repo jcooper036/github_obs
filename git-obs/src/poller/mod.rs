@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Error, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 
-use self::decide::{Decision, RefreshInputs};
+use self::decide::{Cadence, Decision, RefreshInputs};
 use self::log::{Line, Logger};
 use crate::budget::Budget;
 use crate::config::Config;
@@ -132,6 +132,7 @@ struct Poller<'a> {
     dirty: bool,
     refreshed_at: Option<DateTime<Utc>>,
     throttled: bool,
+    cadence: Cadence,
 }
 
 impl<'a> Poller<'a> {
@@ -150,6 +151,7 @@ impl<'a> Poller<'a> {
                 .kv("pid", process::id())
                 .kv("repos", config.repos.len()),
         )?;
+        let cadence = Cadence::active(&config);
         Ok(Self {
             home,
             log,
@@ -167,6 +169,7 @@ impl<'a> Poller<'a> {
             dirty: false,
             refreshed_at: None,
             throttled: false,
+            cadence,
         })
     }
 
@@ -194,25 +197,52 @@ impl<'a> Poller<'a> {
                         .kv("limit_seconds", HEARTBEAT_LIMIT.as_secs()),
                 );
             }
+            let began = Instant::now();
             self.tick(Utc::now())?;
-            self.nap();
+            self.nap(began);
         }
     }
 
-    fn nap(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(self.config.poll_seconds.max(1));
+    fn woken(&mut self) -> bool {
+        let request = self.home.modified(&self.home.refresh_path());
+        if request != self.request_seen {
+            self.request_seen = request;
+            return true;
+        }
+        let activity = self.home.modified(&self.home.activity_path());
+        self.cadence.idle && !decide::cadence(&self.config, activity, SystemTime::now()).idle
+    }
+
+    fn nap(&mut self, began: Instant) {
+        let deadline = began + Duration::from_secs(self.cadence.poll_seconds.max(1));
         while Instant::now() < deadline {
-            let request = self.home.modified(&self.home.refresh_path());
-            if request != self.request_seen {
-                self.request_seen = request;
+            if self.woken() {
                 return;
             }
             thread::sleep(NAP);
         }
     }
 
+    fn pace(&mut self) -> Result<()> {
+        let activity = self.home.modified(&self.home.activity_path());
+        let cadence = decide::cadence(&self.config, activity, SystemTime::now());
+        let changed = cadence.idle != self.cadence.idle;
+        self.dirty |= changed && !cadence.idle;
+        self.cadence = cadence;
+        if !changed {
+            return Ok(());
+        }
+        self.log.write(
+            Line::new("cadence")
+                .kv("idle", cadence.idle)
+                .kv("poll_seconds", cadence.poll_seconds)
+                .kv("full_refresh_seconds", cadence.full_refresh_seconds),
+        )
+    }
+
     fn tick(&mut self, now: DateTime<Utc>) -> Result<()> {
         self.reload_config()?;
+        self.pace()?;
         self.check_repos(now)?;
         let inputs = RefreshInputs {
             now,
@@ -222,7 +252,7 @@ impl<'a> Poller<'a> {
                 .home
                 .modified(&self.home.refresh_path())
                 .map(DateTime::<Utc>::from),
-            full_refresh_seconds: self.config.full_refresh_seconds,
+            full_refresh_seconds: self.cadence.full_refresh_seconds,
             graphql_exhausted: self
                 .budget
                 .graphql_exhausted(now, self.config.hourly_budget),

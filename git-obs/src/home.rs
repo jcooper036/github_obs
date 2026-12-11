@@ -52,6 +52,10 @@ impl Home {
         self.root.join("refresh")
     }
 
+    pub fn activity_path(&self) -> PathBuf {
+        self.root.join("activity")
+    }
+
     pub fn prompts_dir(&self) -> PathBuf {
         self.root.join("prompts")
     }

@@ -4,11 +4,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
 use anyhow::{Context, Result, bail};
+use chrono::Utc;
 
 use crate::cli::{AddArgs, Cli, Command};
 use crate::config::{self, Config, RepoEntry};
+use crate::github::Client;
 use crate::home::Home;
-use crate::{actions, bar, poller, proc, rexd};
+use crate::state::State;
+use crate::{actions, bar, poller, proc, rexctl, rexd};
 
 const SOURCE_DIR: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -30,8 +33,67 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Attach => rexd::attach(),
         Command::Focus => rexd::focus(),
         Command::Popup(args) => actions::popup(&home, args.popup),
-        Command::Doctor => bail!("doctor not built yet"),
+        Command::Doctor => doctor(&home),
     }
+}
+
+fn check(label: &str, outcome: Result<String>) -> bool {
+    match outcome {
+        Ok(detail) => {
+            println!("ok    {label}: {detail}");
+            true
+        }
+        Err(err) => {
+            println!("FAIL  {label}: {err:#}");
+            false
+        }
+    }
+}
+
+fn config_summary(home: &Home) -> Result<String> {
+    let config = Config::load(home)?;
+    Ok(format!(
+        "{} repositories in {}",
+        config.repos.len(),
+        home.config_path().display()
+    ))
+}
+
+fn rex_summary() -> Result<String> {
+    let who = rexctl::whoami()?;
+    Ok(match who.session_id {
+        Some(session) => format!("server answered, this pane is in {session}"),
+        None => "server answered, not running in a pane".to_string(),
+    })
+}
+
+fn state_summary(home: &Home) -> Result<String> {
+    let state = State::load(&home.state_path())?
+        .context("no state yet; open a bar or run `git-obs poll --once`")?;
+    let usage = &state.usage;
+    Ok(format!(
+        "checked {}s ago, graphql {}/{} and rest {}/{} in the last hour",
+        (Utc::now() - state.checked_at).num_seconds(),
+        usage.graphql_points_last_hour,
+        usage.hourly_budget,
+        usage.rest_requests_last_hour,
+        usage.hourly_budget
+    ))
+}
+
+fn doctor(home: &Home) -> Result<()> {
+    let github = Client::connect().map(|_| "token accepted by /rate_limit".to_string());
+    let passed = [
+        check("config", config_summary(home)),
+        check("github", github),
+        check("rex", rex_summary()),
+        check("state", state_summary(home)),
+    ];
+    let failed = passed.iter().filter(|ok| !**ok).count();
+    if failed > 0 {
+        bail!("{failed} of {} checks failed", passed.len());
+    }
+    Ok(())
 }
 
 fn uncloned_entry(slug: String, dir: Option<PathBuf>) -> Result<RepoEntry> {

@@ -32,6 +32,7 @@ const PULSE_MILLIS: i64 = 600;
 const HEARTBEAT: Duration = Duration::from_secs(30);
 const POLLER_CHECK: Duration = Duration::from_secs(60);
 const DIRECTORY_CHECK: Duration = Duration::from_secs(2);
+const ACTIVITY: Duration = Duration::from_secs(15);
 const OUTSIDE_REX: &str = "`git-obs bar` draws in a Rex pane; start it there";
 
 struct Identity {
@@ -113,6 +114,7 @@ struct App<'a> {
     heartbeat: Every,
     poller: Every,
     directory: Every,
+    activity: Every,
     view_stale: bool,
     dirty: bool,
 }
@@ -135,6 +137,7 @@ impl<'a> App<'a> {
             heartbeat: Every::new(HEARTBEAT),
             poller: Every::new(POLLER_CHECK),
             directory: Every::new(DIRECTORY_CHECK),
+            activity: Every::new(ACTIVITY),
             view_stale: true,
             dirty: true,
             session,
@@ -193,6 +196,16 @@ impl<'a> App<'a> {
             }
         }
         self.directory.expire();
+        if !self.tracker.focus().hidden {
+            self.mark_active();
+        }
+    }
+
+    fn mark_active(&mut self) {
+        if self.activity.due() {
+            let outcome = self.home.touch(&self.home.activity_path());
+            self.fault("activity", outcome);
+        }
     }
 
     fn resolve(&mut self) {
@@ -260,6 +273,7 @@ impl<'a> App<'a> {
 
     fn key(&mut self, key: Key) {
         self.dirty |= self.model.clear_notice();
+        self.mark_active();
         match key {
             Key::Left => self.dirty |= self.model.step(-1),
             Key::Right => self.dirty |= self.model.step(1),

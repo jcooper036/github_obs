@@ -130,6 +130,7 @@ pub struct Model {
     stale_seconds: Option<i64>,
     selection: Option<Selection>,
     busy: Option<String>,
+    spinner: Option<usize>,
 }
 
 impl Model {
@@ -176,6 +177,14 @@ impl Model {
 
     pub fn set_busy(&mut self, text: Option<String>) {
         self.busy = text;
+    }
+
+    pub fn spinner(&self) -> Option<usize> {
+        self.spinner
+    }
+
+    pub fn set_spinner(&mut self, frame: Option<usize>) -> bool {
+        mem::replace(&mut self.spinner, frame) != frame
     }
 
     pub fn marked(&self, number: u64) -> bool {

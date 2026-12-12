@@ -5,8 +5,10 @@ mod status;
 
 use std::collections::HashMap;
 use std::env;
+use std::fmt::Display;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
+use std::mem;
 use std::os::unix::process::CommandExt;
 use std::process::{self, Command, Stdio};
 use std::thread;
@@ -15,18 +17,25 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Error, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 
-use self::decide::{Cadence, Decision, RefreshInputs};
+use self::decide::{Decision, Gate, PollInputs, RefreshInputs};
 use self::log::{Line, Logger};
 use crate::budget::Budget;
 use crate::config::Config;
 use crate::github::{self, Client, Conditional, Snapshot};
 use crate::home::Home;
+use crate::machine::{self, Machine};
+use crate::presence;
 use crate::queue;
 use crate::state::{State, Usage};
 
 const NAME: &str = "poller";
 const HEARTBEAT_LIMIT: Duration = Duration::from_secs(600);
 const NAP: Duration = Duration::from_millis(250);
+const SAMPLE: Duration = Duration::from_secs(1);
+
+fn unknown<T: Display>(value: Option<T>) -> String {
+    value.map_or_else(|| "unknown".to_string(), |value| value.to_string())
+}
 
 unsafe extern "C" {
     safe fn setsid() -> i32;
@@ -132,7 +141,11 @@ struct Poller<'a> {
     dirty: bool,
     refreshed_at: Option<DateTime<Utc>>,
     throttled: bool,
-    cadence: Cadence,
+    gate: Gate,
+    machine: Machine,
+    sampled: Option<Instant>,
+    seen_since_ms: i64,
+    last_poll: Option<Instant>,
 }
 
 impl<'a> Poller<'a> {
@@ -151,7 +164,7 @@ impl<'a> Poller<'a> {
                 .kv("pid", process::id())
                 .kv("repos", config.repos.len()),
         )?;
-        let cadence = Cadence::active(&config);
+
         Ok(Self {
             home,
             log,
@@ -169,7 +182,11 @@ impl<'a> Poller<'a> {
             dirty: false,
             refreshed_at: None,
             throttled: false,
-            cadence,
+            gate: Gate::NoBar,
+            machine: Machine::default(),
+            sampled: None,
+            seen_since_ms: 0,
+            last_poll: None,
         })
     }
 
@@ -197,52 +214,78 @@ impl<'a> Poller<'a> {
                         .kv("limit_seconds", HEARTBEAT_LIMIT.as_secs()),
                 );
             }
-            let began = Instant::now();
             self.tick(Utc::now())?;
-            self.nap(began);
-        }
-    }
-
-    fn woken(&mut self) -> bool {
-        let request = self.home.modified(&self.home.refresh_path());
-        if request != self.request_seen {
-            self.request_seen = request;
-            return true;
-        }
-        let activity = self.home.modified(&self.home.activity_path());
-        self.cadence.idle && !decide::cadence(&self.config, activity, SystemTime::now()).idle
-    }
-
-    fn nap(&mut self, began: Instant) {
-        let deadline = began + Duration::from_secs(self.cadence.poll_seconds.max(1));
-        while Instant::now() < deadline {
-            if self.woken() {
-                return;
-            }
             thread::sleep(NAP);
         }
     }
 
-    fn pace(&mut self) -> Result<()> {
-        let activity = self.home.modified(&self.home.activity_path());
-        let cadence = decide::cadence(&self.config, activity, SystemTime::now());
-        let changed = cadence.idle != self.cadence.idle;
-        self.dirty |= changed && !cadence.idle;
-        self.cadence = cadence;
-        if !changed {
-            return Ok(());
+    fn requested(&mut self) -> bool {
+        let request = self.home.modified(&self.home.refresh_path());
+        mem::replace(&mut self.request_seen, request) != request
+    }
+
+    fn sample_machine(&mut self, watched: bool) {
+        if !watched {
+            self.sampled = None;
+            return;
         }
-        self.log.write(
-            Line::new("cadence")
-                .kv("idle", cadence.idle)
-                .kv("poll_seconds", cadence.poll_seconds)
-                .kv("full_refresh_seconds", cadence.full_refresh_seconds),
-        )
+        if self.sampled.is_none_or(|at| at.elapsed() >= SAMPLE) {
+            self.machine = machine::sample(&self.config.rex_bundle_id);
+            self.sampled = Some(Instant::now());
+        }
+    }
+
+    fn sense(&mut self) -> Result<bool> {
+        let seen = presence::summarize(&presence::live(self.home, SystemTime::now()));
+        self.sample_machine(seen.is_some());
+        let next = decide::gate(
+            seen,
+            self.machine.rex_frontmost,
+            self.machine.idle_seconds,
+            self.config.idle_after_seconds,
+        );
+        let arrived = seen.is_some_and(|entry| entry.since_ms > self.seen_since_ms);
+        self.seen_since_ms = seen.map_or(self.seen_since_ms, |entry| {
+            entry.since_ms.max(self.seen_since_ms)
+        });
+        let was_open = matches!(self.gate, Gate::Open(_));
+        let woke = matches!(next, Gate::Open(_)) && (arrived || !was_open);
+        if next != self.gate {
+            self.gate = next;
+            self.log.write(
+                Line::new("gate")
+                    .kv("state", next.as_str())
+                    .kv("rex_frontmost", unknown(self.machine.rex_frontmost))
+                    .kv("idle_seconds", unknown(self.machine.idle_seconds)),
+            )?;
+        }
+        Ok(woke)
     }
 
     fn tick(&mut self, now: DateTime<Utc>) -> Result<()> {
         self.reload_config()?;
-        self.pace()?;
+        let requested = self.requested();
+        let woke = self.sense()?;
+        let due = PollInputs {
+            gate: self.gate,
+            woke,
+            since_last: self.last_poll.map(|at| at.elapsed()),
+            poll_seconds: self.config.poll_seconds,
+            pane_poll_seconds: self.config.pane_poll_seconds,
+            min_gap_seconds: self.config.min_poll_gap_seconds,
+        };
+        if !requested && !decide::poll_due(&due) {
+            return Ok(());
+        }
+        self.last_poll = Some(Instant::now());
+        self.home.touch(&self.home.polling_path())?;
+        let outcome = self.poll(now);
+        let cleared = fs::remove_file(self.home.polling_path());
+        outcome?;
+        cleared.context("clearing the polling marker")
+    }
+
+    fn poll(&mut self, now: DateTime<Utc>) -> Result<()> {
         self.check_repos(now)?;
         let inputs = RefreshInputs {
             now,
@@ -252,7 +295,7 @@ impl<'a> Poller<'a> {
                 .home
                 .modified(&self.home.refresh_path())
                 .map(DateTime::<Utc>::from),
-            full_refresh_seconds: self.cadence.full_refresh_seconds,
+            full_refresh_seconds: self.config.full_refresh_seconds,
             graphql_exhausted: self
                 .budget
                 .graphql_exhausted(now, self.config.hourly_budget),

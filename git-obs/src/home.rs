@@ -20,8 +20,10 @@ impl Home {
     }
 
     pub fn ensure(&self) -> Result<()> {
-        fs::create_dir_all(self.prompts_dir())
-            .with_context(|| format!("creating {}", self.root.display()))
+        for dir in [self.prompts_dir(), self.presence_dir()] {
+            fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
@@ -52,8 +54,12 @@ impl Home {
         self.root.join("refresh")
     }
 
-    pub fn activity_path(&self) -> PathBuf {
-        self.root.join("activity")
+    pub fn polling_path(&self) -> PathBuf {
+        self.root.join("polling")
+    }
+
+    pub fn presence_dir(&self) -> PathBuf {
+        self.root.join("presence")
     }
 
     pub fn prompts_dir(&self) -> PathBuf {

@@ -31,9 +31,10 @@ pub struct Config {
     pub logins: Vec<String>,
     pub poll_seconds: u64,
     pub full_refresh_seconds: u64,
+    pub pane_poll_seconds: u64,
+    pub min_poll_gap_seconds: u64,
     pub idle_after_seconds: u64,
-    pub idle_poll_seconds: u64,
-    pub idle_full_refresh_seconds: u64,
+    pub rex_bundle_id: String,
     pub hourly_budget: u32,
     pub repos: Vec<RepoEntry>,
 }
@@ -46,9 +47,10 @@ impl Default for Config {
             logins: Vec::new(),
             poll_seconds: 10,
             full_refresh_seconds: 60,
+            pane_poll_seconds: 10,
+            min_poll_gap_seconds: 3,
             idle_after_seconds: 300,
-            idle_poll_seconds: 60,
-            idle_full_refresh_seconds: 600,
+            rex_bundle_id: "com.superlogical.rex".to_string(),
             hourly_budget: 250,
             repos: Vec::new(),
         }
@@ -64,6 +66,13 @@ impl Config {
         let text =
             fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    pub fn seed(home: &Home) -> Result<()> {
+        if home.config_path().exists() {
+            return Ok(());
+        }
+        Self::default().save(home)
     }
 
     pub fn save(&self, home: &Home) -> Result<()> {

@@ -1,0 +1,59 @@
+use crate::proc;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Machine {
+    pub rex_frontmost: Option<bool>,
+    pub idle_seconds: Option<u64>,
+}
+
+fn parse_bundle(text: &str) -> Option<String> {
+    let (_, value) = text.split_once('=')?;
+    Some(value.trim().trim_matches('"').to_string())
+}
+
+fn parse_idle_nanos(text: &str) -> Option<u64> {
+    let line = text.lines().find(|line| line.contains("\"HIDIdleTime\""))?;
+    line.split('=').nth(1)?.trim().parse().ok()
+}
+
+fn frontmost_bundle() -> Option<String> {
+    let front = proc::capture("lsappinfo", &["front"], None).ok()?;
+    let info = proc::capture("lsappinfo", &["info", "-only", "bundleid", &front], None).ok()?;
+    parse_bundle(&info)
+}
+
+fn idle_seconds() -> Option<u64> {
+    let report = proc::capture("ioreg", &["-c", "IOHIDSystem"], None).ok()?;
+    parse_idle_nanos(&report).map(|nanos| nanos / 1_000_000_000)
+}
+
+pub fn sample(rex_bundle_id: &str) -> Machine {
+    let rex_frontmost = frontmost_bundle().map(|bundle| bundle == rex_bundle_id);
+    let idle_seconds = match rex_frontmost {
+        Some(false) => None,
+        _ => idle_seconds(),
+    };
+    Machine {
+        rex_frontmost,
+        idle_seconds,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundle_id_is_read_from_lsappinfo_output() {
+        let text = "\"CFBundleIdentifier\"=\"com.superlogical.rex\"";
+        assert_eq!(parse_bundle(text).as_deref(), Some("com.superlogical.rex"));
+        assert_eq!(parse_bundle("no value here"), None);
+    }
+
+    #[test]
+    fn idle_time_is_read_from_ioreg_output() {
+        let text = "  | |   \"IOHIDParameter\" = 1\n  | |   \"HIDIdleTime\" = 426388625\n";
+        assert_eq!(parse_idle_nanos(text), Some(426_388_625));
+        assert_eq!(parse_idle_nanos("nothing"), None);
+    }
+}

@@ -24,6 +24,8 @@ const RING: &str = "◉";
 const DIAMOND: &str = "◆";
 const ELLIPSIS: &str = "…";
 const SEPARATOR: &str = " · ";
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER_COLUMNS: usize = 2;
 
 const STACKED_ROWS: u16 = 6;
 const CONTEXT_ROW: u16 = 2;
@@ -71,9 +73,23 @@ pub fn draw(model: &Model, bright: bool, area: Rect, buf: &mut Buffer) {
     };
     for (row, line) in rows {
         if row < area.height {
-            let line = fit(line, painter.width);
+            let spinning = row == 0 && model.spinner().is_some();
+            let reserved = if spinning { SPINNER_COLUMNS } else { 0 };
+            let line = fit(line, painter.width.saturating_sub(reserved));
             buf.set_line(area.x, area.y + row, &line, area.width);
         }
+    }
+    if let Some(frame) = model
+        .spinner()
+        .filter(|_| area.width > 0 && area.height > 0)
+    {
+        let glyph = SPINNER[frame % SPINNER.len()];
+        buf.set_string(
+            area.x + area.width - 1,
+            area.y,
+            glyph,
+            Style::new().fg(BLUE),
+        );
     }
 }
 
@@ -691,6 +707,20 @@ mod tests {
         assert_eq!(cell(11, 4), (RING.to_string(), RED));
         assert_eq!(buffer[(0, 2)].fg, WHITE);
         assert_eq!(buffer[(0, 3)].fg, GREY);
+    }
+
+    #[test]
+    fn spinner_sits_at_the_top_right_and_never_overwrites_the_first_row() {
+        let mut model = model();
+        model.set_state(Some(two_repos()));
+        let idle = screen(&model, true, 40, 7);
+        assert_eq!(idle[(39, 0)].symbol(), " ");
+        model.set_spinner(Some(3));
+        let spinning = screen(&model, true, 40, 7);
+        assert_eq!(spinning[(39, 0)].symbol(), SPINNER[3]);
+        let narrow = screen(&model, true, 12, 7);
+        assert_eq!(narrow[(11, 0)].symbol(), SPINNER[3]);
+        assert_eq!(narrow[(10, 0)].symbol(), " ");
     }
 
     #[test]

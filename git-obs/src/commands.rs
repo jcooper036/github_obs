@@ -21,6 +21,7 @@ pub fn run(cli: Cli) -> Result<()> {
     }
     let home = Home::resolve(cli.home)?;
     home.ensure()?;
+    Config::seed(&home)?;
     match cli.command {
         Command::Update => unreachable!("handled before the state directory is opened"),
         Command::Add(args) => add(&home, args),

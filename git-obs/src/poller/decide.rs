@@ -2,7 +2,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 
-use crate::config::Config;
+use crate::presence::{Entry, Level};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
@@ -75,39 +75,69 @@ pub fn heartbeat_expired(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cadence {
-    pub idle: bool,
+pub enum Gate {
+    NoBar,
+    RexBackground,
+    Idle,
+    Open(Level),
+}
+
+impl Gate {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoBar => "no_visible_bar",
+            Self::RexBackground => "rex_not_frontmost",
+            Self::Idle => "machine_idle",
+            Self::Open(Level::Tab) => "open_tab",
+            Self::Open(Level::Pane) => "open_pane",
+        }
+    }
+}
+
+pub fn gate(
+    seen: Option<Entry>,
+    rex_frontmost: Option<bool>,
+    idle_seconds: Option<u64>,
+    idle_after_seconds: u64,
+) -> Gate {
+    let Some(seen) = seen else {
+        return Gate::NoBar;
+    };
+    if rex_frontmost == Some(false) {
+        return Gate::RexBackground;
+    }
+    let idle = idle_after_seconds > 0 && idle_seconds.is_some_and(|s| s >= idle_after_seconds);
+    if idle {
+        return Gate::Idle;
+    }
+    Gate::Open(seen.level)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PollInputs {
+    pub gate: Gate,
+    pub woke: bool,
+    pub since_last: Option<Duration>,
     pub poll_seconds: u64,
-    pub full_refresh_seconds: u64,
+    pub pane_poll_seconds: u64,
+    pub min_gap_seconds: u64,
 }
 
-impl Cadence {
-    pub fn active(config: &Config) -> Self {
-        Self {
-            idle: false,
-            poll_seconds: config.poll_seconds,
-            full_refresh_seconds: config.full_refresh_seconds,
-        }
+pub fn poll_due(inputs: &PollInputs) -> bool {
+    let Gate::Open(level) = inputs.gate else {
+        return false;
+    };
+    let Some(since) = inputs.since_last else {
+        return true;
+    };
+    if since < Duration::from_secs(inputs.min_gap_seconds) {
+        return false;
     }
-
-    pub fn idle(config: &Config) -> Self {
-        Self {
-            idle: true,
-            poll_seconds: config.idle_poll_seconds,
-            full_refresh_seconds: config.idle_full_refresh_seconds,
-        }
-    }
-}
-
-pub fn cadence(config: &Config, activity: Option<SystemTime>, now: SystemTime) -> Cadence {
-    let limit = Duration::from_secs(config.idle_after_seconds);
-    let recent =
-        activity.is_some_and(|at| now.duration_since(at).map_or(true, |quiet| quiet < limit));
-    if recent {
-        Cadence::active(config)
-    } else {
-        Cadence::idle(config)
-    }
+    let interval = match level {
+        Level::Tab => inputs.poll_seconds,
+        Level::Pane => inputs.pane_poll_seconds,
+    };
+    inputs.woke || since >= Duration::from_secs(interval.max(1))
 }
 
 #[cfg(test)]
@@ -248,26 +278,89 @@ mod tests {
     }
 
     #[test]
-    fn polling_slows_once_activity_goes_quiet() {
-        let config = Config::default();
-        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        let later = |seconds: u64| start + Duration::from_secs(seconds);
+    fn gate_is_closed_without_a_visible_bar_or_without_rex_focus() {
+        let seen = Some(Entry {
+            level: Level::Tab,
+            since_ms: 0,
+        });
+        assert_eq!(gate(None, Some(true), Some(0), 300), Gate::NoBar);
+        assert_eq!(gate(seen, Some(false), Some(0), 300), Gate::RexBackground);
+        assert_eq!(gate(seen, Some(true), Some(300), 300), Gate::Idle);
         assert_eq!(
-            cadence(&config, Some(start), later(299)),
-            Cadence::active(&config)
+            gate(seen, Some(true), Some(299), 300),
+            Gate::Open(Level::Tab)
         );
+    }
+
+    #[test]
+    fn unknown_machine_state_does_not_close_the_gate() {
+        let seen = Some(Entry {
+            level: Level::Pane,
+            since_ms: 0,
+        });
+        assert_eq!(gate(seen, None, None, 300), Gate::Open(Level::Pane));
         assert_eq!(
-            cadence(&config, Some(start), later(300)),
-            Cadence::idle(&config)
+            gate(seen, Some(true), Some(9_999), 0),
+            Gate::Open(Level::Pane)
         );
-        assert_eq!(cadence(&config, None, later(0)), Cadence::idle(&config));
-        assert_eq!(
-            cadence(&config, Some(later(5)), later(0)),
-            Cadence::active(&config)
-        );
-        assert!(
-            Cadence::idle(&config).full_refresh_seconds
-                > Cadence::active(&config).full_refresh_seconds
-        );
+    }
+
+    fn due_inputs() -> PollInputs {
+        PollInputs {
+            gate: Gate::Open(Level::Tab),
+            woke: false,
+            since_last: Some(Duration::from_secs(5)),
+            poll_seconds: 10,
+            pane_poll_seconds: 4,
+            min_gap_seconds: 3,
+        }
+    }
+
+    #[test]
+    fn interval_follows_the_level_of_attention() {
+        let tab = due_inputs();
+        let pane = PollInputs {
+            gate: Gate::Open(Level::Pane),
+            ..tab
+        };
+        assert!(!poll_due(&tab));
+        assert!(poll_due(&pane));
+        let later = PollInputs {
+            since_last: Some(Duration::from_secs(10)),
+            ..tab
+        };
+        assert!(poll_due(&later));
+    }
+
+    #[test]
+    fn a_wake_polls_at_once_but_never_inside_the_minimum_gap() {
+        let woke = PollInputs {
+            woke: true,
+            ..due_inputs()
+        };
+        assert!(poll_due(&woke));
+        let flapping = PollInputs {
+            since_last: Some(Duration::from_secs(2)),
+            ..woke
+        };
+        assert!(!poll_due(&flapping));
+    }
+
+    #[test]
+    fn a_closed_gate_never_polls_and_a_first_poll_is_immediate() {
+        for gate in [Gate::NoBar, Gate::RexBackground, Gate::Idle] {
+            let closed = PollInputs {
+                gate,
+                woke: true,
+                since_last: None,
+                ..due_inputs()
+            };
+            assert!(!poll_due(&closed));
+        }
+        let first = PollInputs {
+            since_last: None,
+            ..due_inputs()
+        };
+        assert!(poll_due(&first));
     }
 }

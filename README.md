@@ -1,6 +1,6 @@
-# gh-tools
+# github_obs
 
-GitHub from the command line.
+GitHub from the command line, as a status bar in Rex.
 
 ## git-obs
 
@@ -9,15 +9,24 @@ A status bar at the bottom of every Rex tab. It shows the trunk build of every t
 ### Install
 
 ```bash
-cargo install --path ~/dotfiles/gh-tools/git-obs
-rex config check && rex config reload
+git clone git@github.com:jcooper036/github_obs.git ~/github_obs
+cargo install --path ~/github_obs/git-obs
 ```
 
-`rex/init.lua` starts `git-obs rexd` and binds `ctrl+a>g`. `git-obs update` reinstalls from the checkout it was built from. `git-obs doctor` checks the token, Rex and the last poll.
+Install from the main checkout, not a worktree: `git-obs update` rebuilds from the directory the binary was built in.
+
+`rex/git-obs.lua` starts `git-obs rexd` and binds `ctrl+a>g`. Load it from `init.lua` (the Rex config, which lives outside this repository):
+
+```lua
+package.path = os.getenv("HOME") .. "/github_obs/rex/?.lua;" .. package.path
+require("git-obs")
+```
+
+Then `rex config check && rex config reload`. `git-obs update` reinstalls from the checkout it was built from. `git-obs doctor` checks the token, Rex and the last poll.
 
 Set Rex's pane headers to Hidden (Settings > Interface > Panes). Rex will not make a pane shorter than about 105 px, so the bar is 7 rows; with headers shown it loses two of them.
 
-### Tracked repositories live in `~/.git_tools`, not in dotfiles
+### Tracked repositories live in `~/.git_tools`, not in this repository
 
 ```bash
 git-obs add ~/some/checkout

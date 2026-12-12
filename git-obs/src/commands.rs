@@ -152,7 +152,7 @@ fn update() -> Result<()> {
     let dir = Path::new(SOURCE_DIR);
     if !dir.join("Cargo.toml").exists() {
         bail!(
-            "source directory {} no longer exists; run `cargo install --path <checkout>/gh-tools/git-obs`",
+            "source directory {} no longer exists; run `cargo install --path <checkout>/git-obs`",
             dir.display()
         );
     }

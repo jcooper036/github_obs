@@ -11,6 +11,7 @@ use crate::rexctl::{self, BAR_LABEL, Node, Window};
 pub const BAR_RATIO: f64 = 0.99;
 const AGENT_RATIO: f64 = 0.7;
 const FLOAT_BOUNDS: [f64; 4] = [0.15, 0.12, 0.7, 0.7];
+pub const REVIEW_BOUNDS: [f64; 4] = [0.02, 0.02, 0.96, 0.86];
 const SETTLE: Duration = Duration::from_millis(400);
 
 pub fn own_command(args: &[&str]) -> Result<Vec<String>> {
@@ -99,23 +100,24 @@ pub fn open_float(
     command: &[String],
     cwd: Option<&Path>,
 ) -> Result<String> {
+    open_float_sized(session, window_id, label, command, cwd, FLOAT_BOUNDS)
+}
+
+pub fn open_float_sized(
+    session: &str,
+    window_id: &str,
+    label: &str,
+    command: &[String],
+    cwd: Option<&Path>,
+    bounds: [f64; 4],
+) -> Result<String> {
     let args = json!({
         "window_id": window_id,
-        "bounds": FLOAT_BOUNDS,
+        "bounds": bounds,
         "focus": true,
         "layout": rexctl::terminal_block(label, command, cwd),
     });
     let reply = rexctl::api(Some(session), "session.new_layer", args)?;
-    first_new_block(&reply)
-}
-
-pub fn open_tab(session: &str, label: &str, command: &[String], cwd: &Path) -> Result<String> {
-    let args = json!({
-        "window_label": label,
-        "focus": true,
-        "layout": rexctl::terminal_block(label, command, Some(cwd)),
-    });
-    let reply = rexctl::api(Some(session), "session.new_window", args)?;
     first_new_block(&reply)
 }
 

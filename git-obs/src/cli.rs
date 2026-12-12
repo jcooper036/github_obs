@@ -121,10 +121,5 @@ pub enum Popup {
     #[command(
         about = "Review a pull request in the editor, then offer to merge it if you approved"
     )]
-    Review {
-        slug: String,
-        number: u64,
-        #[arg(long, value_name = "WINDOW", help = "Tab to return to afterwards")]
-        return_window: Option<String>,
-    },
+    Review { slug: String, number: u64 },
 }

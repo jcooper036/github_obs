@@ -142,7 +142,7 @@ fn prs_agent(
     agent::alias(&ctx.home.agents_path(), &keys, &block, exists)
 }
 
-fn review_tab(ctx: &ActionCtx, slug: &str, number: u64) -> Result<()> {
+fn review_float(ctx: &ActionCtx, slug: &str, number: u64) -> Result<()> {
     let repo = repo(ctx, slug)?;
     let pr = repo
         .pr(number)
@@ -150,20 +150,18 @@ fn review_tab(ctx: &ActionCtx, slug: &str, number: u64) -> Result<()> {
     let label = format!("review {}#{number}", repo.name());
     let home = ctx.home.root().to_string_lossy();
     let id = number.to_string();
-    let args = [
-        "--home",
-        home.as_ref(),
-        "popup",
-        "review",
-        slug,
-        &id,
-        "--return-window",
-        ctx.window_id,
-    ];
+    let args = ["--home", home.as_ref(), "popup", "review", slug, &id];
     let command = layout::own_command(&args)?;
     let open = || {
         let cwd = worktree::ensure(&repo.path, &pr.head_ref)?;
-        layout::open_tab(ctx.session, &label, &command, &cwd)
+        layout::open_float_sized(
+            ctx.session,
+            ctx.window_id,
+            &label,
+            &command,
+            Some(&cwd),
+            layout::REVIEW_BOUNDS,
+        )
     };
     let exists = |block: &str| rexctl::block_exists(ctx.session, block);
     let key = format!("my-review:{slug}#{number}");
@@ -186,7 +184,7 @@ pub fn run(ctx: &ActionCtx, action: &Action) -> Result<()> {
             pr_agent(ctx, slug, *number, "agent-review", agent::review_prompt)
         }
         Action::PrChat { slug, number } => pr_agent(ctx, slug, *number, "chat", agent::chat_prompt),
-        Action::PrReview { slug, number } => review_tab(ctx, slug, *number),
+        Action::PrReview { slug, number } => review_float(ctx, slug, *number),
         Action::PrChecks { slug, number } => {
             float(ctx, slug, &["checks", slug, &number.to_string()])
         }
@@ -221,11 +219,7 @@ fn show(home: &Home, popup: &Popup) -> Result<()> {
         Popup::Prs { slug } => pick::run(slug, pick::Kind::Prs),
         Popup::Checks { slug, number } => runs::run_pr(slug, *number),
         Popup::Merge { slug, number } => merge::run(home, slug, *number),
-        Popup::Review {
-            slug,
-            number,
-            return_window,
-        } => review::run(home, slug, *number, return_window.as_deref()),
+        Popup::Review { slug, number } => review::run(home, slug, *number),
     }
 }
 

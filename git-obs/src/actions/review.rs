@@ -13,7 +13,6 @@ use crate::config::Config;
 use crate::gh;
 use crate::home::Home;
 use crate::proc;
-use crate::rexctl;
 use crate::state::{Mergeable, Review, Rollup};
 
 const CLOCK_SLACK_SECONDS: i64 = 60;
@@ -38,6 +37,22 @@ pub enum Verdict {
     Commented,
     ChangesRequested,
     Approved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    Close,
+    ReportPending,
+    OfferMerge,
+}
+
+pub fn next(verdict: Verdict, author_is_viewer: bool) -> Next {
+    match (verdict, author_is_viewer) {
+        (Verdict::Approved, _) => Next::OfferMerge,
+        (Verdict::Pending, _) => Next::ReportPending,
+        (Verdict::Nothing | Verdict::Commented, true) => Next::OfferMerge,
+        _ => Next::Close,
+    }
 }
 
 pub fn verdict(reviews: &[Submitted], viewer: &str, since: DateTime<Utc>) -> Verdict {
@@ -159,8 +174,15 @@ fn edit(command: &str, slug: &str, number: u64) -> Result<()> {
 fn offer_merge(home: &Home, slug: &str, opened: &LivePr, dir: &Path) -> Result<()> {
     let number = opened.pr.number;
     let live = pr::fetch(slug, number)?;
-    let approved = format!("approved #{number} {}", live.pr.title);
-    println!("{}", paint(GREEN, &approved));
+    let heading = if opened.author_is_viewer() {
+        format!(
+            "#{number} {} is yours, and GitHub does not take an approval from the author",
+            live.pr.title
+        )
+    } else {
+        format!("approved #{number} {}", live.pr.title)
+    };
+    println!("{}", paint(GREEN, &heading));
     let conflicts = local_conflicts(dir, &live)?;
     let reasons = bounce(&opened.pr.head_sha, &live, &conflicts);
     if reasons.is_empty() {
@@ -182,32 +204,25 @@ fn after(
 ) -> Result<bool> {
     let number = opened.pr.number;
     let reviews = fetch_reviews(slug, number)?;
-    match verdict(&reviews, &opened.viewer, since) {
-        Verdict::Nothing | Verdict::Commented | Verdict::ChangesRequested => Ok(false),
-        Verdict::Pending => {
+    match next(
+        verdict(&reviews, &opened.viewer, since),
+        opened.author_is_viewer(),
+    ) {
+        Next::Close => Ok(false),
+        Next::ReportPending => {
             println!(
                 "your review of #{number} is still pending: its comments are saved on GitHub and nobody else can see them until you submit"
             );
             Ok(true)
         }
-        Verdict::Approved => {
+        Next::OfferMerge => {
             offer_merge(home, slug, opened, dir)?;
             Ok(true)
         }
     }
 }
 
-fn go_back(window_id: Option<&str>) {
-    let Some(window_id) = window_id else {
-        return;
-    };
-    let session = rexctl::whoami().ok().and_then(|me| me.session_id);
-    if let Some(session) = session {
-        let _ = rexctl::focus_window(&session, window_id);
-    }
-}
-
-pub fn run(home: &Home, slug: &str, number: u64, return_window: Option<&str>) -> Result<()> {
+pub fn run(home: &Home, slug: &str, number: u64) -> Result<()> {
     let config = Config::load(home)?;
     let dir = env::current_dir().context("reading the current directory")?;
     println!("{}", paint(GREY, &format!("opening {slug}#{number}…")));
@@ -220,7 +235,6 @@ pub fn run(home: &Home, slug: &str, number: u64, return_window: Option<&str>) ->
     if outcome? {
         term::wait_for_key()?;
     }
-    go_back(return_window);
     Ok(())
 }
 
@@ -255,6 +269,18 @@ mod tests {
             verdict(&[before, theirs, mine], "alice", opened()),
             Verdict::Approved
         );
+    }
+
+    #[test]
+    fn my_own_pull_request_gets_the_merge_offer_without_an_approval() {
+        assert_eq!(next(Verdict::Approved, false), Next::OfferMerge);
+        assert_eq!(next(Verdict::Nothing, false), Next::Close);
+        assert_eq!(next(Verdict::Commented, false), Next::Close);
+        assert_eq!(next(Verdict::ChangesRequested, false), Next::Close);
+        assert_eq!(next(Verdict::Nothing, true), Next::OfferMerge);
+        assert_eq!(next(Verdict::Commented, true), Next::OfferMerge);
+        assert_eq!(next(Verdict::ChangesRequested, true), Next::Close);
+        assert_eq!(next(Verdict::Pending, true), Next::ReportPending);
     }
 
     #[test]

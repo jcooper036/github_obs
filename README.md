@@ -38,6 +38,8 @@ Every 10 seconds the poller asks GitHub whether each repository's workflow runs 
 
 The directory of the pane's foreground process decides the repository, so a worktree under a tracked checkout counts as that repository. `ctrl+a>g` moves focus to the bar, reopening it across the bottom of the tab if it was closed, and Esc returns to the pane you came from.
 
+A session on another machine gets its bar from that machine: `ctrl+a>g` runs `git-obs focus` there, so `git-obs` must be installed and the repositories tracked on the machine that owns the session, not the one you are typing on. If no bar appears, `/tmp/git-obs-focus.log` on that machine has the output.
+
 ### Dot colours, highest priority first
 
 | Dot | Meaning |
@@ -65,7 +67,7 @@ A pull request that requests your review is in RevReq and nowhere else until you
 | white dot | Enter | agent pane: finish the draft and mark it ready |
 | yellow dot | Enter | floating build progress for that pull request |
 | red, red ring, orange dot | Enter | agent pane: make the changes reviews asked for, fix the build and conflicts, push |
-| any dot | `r` | review it yourself in a new tab |
+| any dot | `r` | review it yourself in a large floating window on this tab |
 | any dot | `c` | agent pane that reads the pull request and waits for your questions |
 | any dot | `g` | agent pane: review and post it as a comment |
 | any dot | `m` | file manifest, then approve and squash-merge |
@@ -73,13 +75,13 @@ A pull request that requests your review is in RevReq and nowhere else until you
 | any dot | `*` | select every dot in the group with the same colour |
 | selection | Enter, `c`, `g` | one agent pane for all of them, started in the repository checkout |
 
-Arrow keys move between items and rows. Agent panes open as a column on the right. Acting again on something that still has an agent pane or review tab focuses it.
+Arrow keys move between items and rows. Agent panes open as a column on the right. Acting again on something that still has an agent pane or review window focuses it.
 
 ### Your review runs in Octo, and git-obs handles the merge
 
-`r` opens a tab in the pull request's worktree and runs `review_command` from the config, by default `nvim -c 'Octo review'`. Comments and the decision are made there: `,ca` comments on a line or selection, `,vs` opens the submit window, then `,a` approves, `,c` comments and `,r` requests changes. `,?` lists the keys for the buffer you are in. The Octo setup is in `nvim/custom/plugins.lua`.
+`r` opens a floating window over the tab, in the pull request's worktree, and runs `review_command` from the config, by default `nvim -c 'Octo review'`. Comments and the decision are made there: `,ca` comments on a line or selection, `,vs` opens the submit window, then `,a` approves, `,c` comments and `,r` requests changes. `,?` lists the keys for the buffer you are in. The Octo setup is in `nvim/custom/plugins.lua`.
 
-When the editor exits, git-obs looks at what you submitted. After an approval it offers to merge, and refuses, saying why, if the branch moved since the review opened, checks are failing, it conflicts with its base, a review requests changes, or it is a draft. A build still running is not a refusal: it merges when green. A review left unsubmitted is reported as pending.
+When the editor exits, git-obs looks at what you submitted. After an approval it offers to merge; on your own pull request, which GitHub will not let you approve, it offers without one. It refuses, saying why, if the branch moved since the review opened, checks are failing, it conflicts with its base, a review requests changes, or it is a draft. A build still running is not a refusal: it merges when green. A review left unsubmitted is reported as pending.
 
 ### Opening an agent on a pull request means work on it
 

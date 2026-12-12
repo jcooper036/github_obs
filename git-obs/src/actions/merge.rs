@@ -292,7 +292,7 @@ pub fn merge_approved(home: &Home, slug: &str, live: &LivePr) -> Result<()> {
     let sha = live.pr.head_sha.get(..7).unwrap_or(&live.pr.head_sha);
     let question = format!("{} #{} at {sha}?", words.join(", then "), live.pr.number);
     if !term::confirm(&question)? {
-        println!("approved, not merged");
+        println!("not merged");
         return Ok(());
     }
     Session { home, slug, live }.follow(&steps)

@@ -198,6 +198,15 @@ pub fn focus_block(session: &str, block_id: &str) -> Result<()> {
     .map(|_| ())
 }
 
+pub fn focus_window(session: &str, window_id: &str) -> Result<()> {
+    api(
+        Some(session),
+        "session.focus_window",
+        json!({ "window_id": window_id }),
+    )
+    .map(|_| ())
+}
+
 pub fn block_exists(session: &str, block_id: &str) -> Result<bool> {
     Ok(view(session)?.window_of(block_id).is_some())
 }

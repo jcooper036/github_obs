@@ -13,7 +13,8 @@ pub enum Key {
     Enter,
     Merge,
     Review,
-    Approve,
+    AgentReview,
+    Chat,
     Escape,
     Quit,
 }
@@ -37,7 +38,8 @@ pub fn read(event: &KeyEvent) -> Option<Key> {
         KeyCode::Esc => Some(Key::Escape),
         KeyCode::Char('m') => Some(Key::Merge),
         KeyCode::Char('r') => Some(Key::Review),
-        KeyCode::Char('a') => Some(Key::Approve),
+        KeyCode::Char('g') => Some(Key::AgentReview),
+        KeyCode::Char('c') => Some(Key::Chat),
         KeyCode::Char('v') => Some(Key::Select),
         KeyCode::Char('*') => Some(Key::SelectAlike),
         _ => None,
@@ -70,7 +72,9 @@ mod tests {
         assert_eq!(read(&press(KeyCode::Esc)), Some(Key::Escape));
         assert_eq!(read(&press(KeyCode::Char('m'))), Some(Key::Merge));
         assert_eq!(read(&press(KeyCode::Char('r'))), Some(Key::Review));
-        assert_eq!(read(&press(KeyCode::Char('a'))), Some(Key::Approve));
+        assert_eq!(read(&press(KeyCode::Char('g'))), Some(Key::AgentReview));
+        assert_eq!(read(&press(KeyCode::Char('c'))), Some(Key::Chat));
+        assert_eq!(read(&press(KeyCode::Char('a'))), None);
         assert_eq!(read(&press(KeyCode::Char('x'))), None);
     }
 

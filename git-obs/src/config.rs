@@ -27,6 +27,7 @@ pub fn short_name(slug: &str) -> &str {
 #[serde(default)]
 pub struct Config {
     pub agent: String,
+    pub review_command: String,
     pub logins: Vec<String>,
     pub poll_seconds: u64,
     pub full_refresh_seconds: u64,
@@ -41,6 +42,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             agent: "omp".to_string(),
+            review_command: "nvim -c 'Octo review'".to_string(),
             logins: Vec::new(),
             poll_seconds: 10,
             full_refresh_seconds: 60,

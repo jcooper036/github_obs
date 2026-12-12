@@ -109,6 +109,16 @@ pub fn open_float(
     first_new_block(&reply)
 }
 
+pub fn open_tab(session: &str, label: &str, command: &[String], cwd: &Path) -> Result<String> {
+    let args = json!({
+        "window_label": label,
+        "focus": true,
+        "layout": rexctl::terminal_block(label, command, Some(cwd)),
+    });
+    let reply = rexctl::api(Some(session), "session.new_window", args)?;
+    first_new_block(&reply)
+}
+
 pub fn open_agent_column(
     session: &str,
     window: &Window,

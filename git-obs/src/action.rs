@@ -8,11 +8,15 @@ pub enum Action {
     Issues { slug: String },
     Prs { slug: String },
     PrOpen { slug: String, number: u64 },
+    PrReady { slug: String, number: u64 },
     PrReview { slug: String, number: u64 },
+    PrAgentReview { slug: String, number: u64 },
+    PrChat { slug: String, number: u64 },
+    PrChecks { slug: String, number: u64 },
     PrMerge { slug: String, number: u64 },
-    PrApprove { slug: String, number: u64 },
     PrsOpen { slug: String, numbers: Vec<u64> },
-    PrsReview { slug: String, numbers: Vec<u64> },
+    PrsAgentReview { slug: String, numbers: Vec<u64> },
+    PrsChat { slug: String, numbers: Vec<u64> },
 }
 
 pub struct ActionCtx<'a> {

@@ -267,10 +267,9 @@ fn draw(timeline: &Timeline) -> Result<()> {
     Ok(())
 }
 
-pub fn run(home: &Home, slug: &str) -> Result<()> {
-    let (branch, sha) = trunk(home, slug)?;
+fn watch(slug: &str, branch: &str, sha: &str) -> Result<()> {
     loop {
-        let timeline = fetch(slug, &branch, &sha)?;
+        let timeline = fetch(slug, branch, sha)?;
         draw(&timeline)?;
         if !term::interactive() {
             return Ok(());
@@ -280,6 +279,22 @@ pub fn run(home: &Home, slug: &str) -> Result<()> {
             return Ok(());
         }
     }
+}
+
+pub fn run(home: &Home, slug: &str) -> Result<()> {
+    let (branch, sha) = trunk(home, slug)?;
+    watch(slug, &branch, &sha)
+}
+
+pub fn run_pr(slug: &str, number: u64) -> Result<()> {
+    let id = number.to_string();
+    let head = |field: &str| {
+        let query = format!(".{field}");
+        gh::run(&[
+            "pr", "view", &id, "-R", slug, "--json", field, "--jq", &query,
+        ])
+    };
+    watch(slug, &head("headRefName")?, &head("headRefOid")?)
 }
 
 #[cfg(test)]

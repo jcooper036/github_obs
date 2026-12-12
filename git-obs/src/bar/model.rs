@@ -42,28 +42,29 @@ impl Item {
             (Self::Trunk { .. }, Key::Enter) => Some(Action::Trunk { slug }),
             (Self::Issues, Key::Enter) => Some(Action::Issues { slug }),
             (Self::Prs, Key::Enter) => Some(Action::Prs { slug }),
-            (Self::Pr { number, .. }, Key::Enter) => Some(Action::PrOpen {
-                slug,
-                number: *number,
-            }),
-            (Self::Pr { number, .. }, Key::Review) => Some(Action::PrReview {
-                slug,
-                number: *number,
-            }),
-            (Self::Pr { number, group }, Key::Merge) if *group == Group::Mine => {
-                Some(Action::PrMerge {
-                    slug,
-                    number: *number,
-                })
-            }
-            (Self::Pr { number, group }, Key::Approve) if *group == Group::RevReq => {
-                Some(Action::PrApprove {
-                    slug,
-                    number: *number,
-                })
-            }
             _ => None,
         }
+    }
+}
+
+pub fn enter_action(dot: Dot, slug: String, number: u64) -> Action {
+    match dot {
+        Dot::Approved => Action::PrMerge { slug, number },
+        Dot::Passing => Action::PrReview { slug, number },
+        Dot::Draft => Action::PrReady { slug, number },
+        Dot::Building => Action::PrChecks { slug, number },
+        Dot::Failing | Dot::ChangesRequested | Dot::Conflict => Action::PrOpen { slug, number },
+    }
+}
+
+fn pr_action(key: Key, dot: Dot, slug: String, number: u64) -> Option<Action> {
+    match key {
+        Key::Enter => Some(enter_action(dot, slug, number)),
+        Key::Review => Some(Action::PrReview { slug, number }),
+        Key::AgentReview => Some(Action::PrAgentReview { slug, number }),
+        Key::Chat => Some(Action::PrChat { slug, number }),
+        Key::Merge => Some(Action::PrMerge { slug, number }),
+        _ => None,
     }
 }
 
@@ -420,7 +421,8 @@ impl Model {
         let slug = self.context.clone()?;
         match key {
             Key::Enter => Some(Action::PrsOpen { slug, numbers }),
-            Key::Review => Some(Action::PrsReview { slug, numbers }),
+            Key::AgentReview => Some(Action::PrsAgentReview { slug, numbers }),
+            Key::Chat => Some(Action::PrsChat { slug, numbers }),
             _ => None,
         }
     }
@@ -431,11 +433,14 @@ impl Model {
             return self.batch(key, marks);
         }
         let item = self.selected_item()?;
-        let slug = match item {
-            Item::Trunk { slug } => slug.as_str(),
-            _ => self.context.as_deref()?,
-        };
-        item.action(key, slug.to_string())
+        match item {
+            Item::Pr { number, .. } => {
+                let dot = self.context_repo()?.pr(*number)?.dot();
+                pr_action(key, dot, self.context.clone()?, *number)
+            }
+            Item::Trunk { slug } => item.action(key, slug.clone()),
+            _ => item.action(key, self.context.clone()?),
+        }
     }
 
     pub fn pulsing(&self) -> bool {
@@ -627,69 +632,109 @@ mod tests {
             action_on(&Item::Prs, Key::Enter),
             Some(Action::Prs { slug: slug() })
         );
-        for key in [Key::Merge, Key::Review, Key::Approve] {
+        for key in [Key::Merge, Key::Review, Key::AgentReview, Key::Chat] {
             assert_eq!(action_on(&trunk(WIDGETS), key), None);
             assert_eq!(action_on(&Item::Issues, key), None);
             assert_eq!(action_on(&Item::Prs, key), None);
         }
     }
 
-    #[test]
-    fn keys_on_one_of_my_prs() {
-        let item = dot(5, Group::Mine);
-        let slug = || WIDGETS.to_string();
-        let number = 5;
-        assert_eq!(
-            action_on(&item, Key::Enter),
-            Some(Action::PrOpen {
-                slug: slug(),
-                number
-            })
-        );
-        assert_eq!(
-            action_on(&item, Key::Merge),
-            Some(Action::PrMerge {
-                slug: slug(),
-                number
-            })
-        );
-        assert_eq!(
-            action_on(&item, Key::Review),
-            Some(Action::PrReview {
-                slug: slug(),
-                number
-            })
-        );
-        assert_eq!(action_on(&item, Key::Approve), None);
+    fn one_of_each() -> Model {
+        let mut approved = pr(1, Group::Mine);
+        approved.review = crate::state::Review::Approved;
+        let mut draft = pr(3, Group::Mine);
+        draft.is_draft = true;
+        let mut building = pr(4, Group::Mine);
+        building.rollup = Rollup::Pending;
+        let mut failing = pr(5, Group::RevReq);
+        failing.rollup = Rollup::Failure;
+        let mut asked = pr(6, Group::RevReq);
+        asked.review = crate::state::Review::ChangesRequested;
+        let mut conflicted = pr(7, Group::RevReq);
+        conflicted.mergeable = Mergeable::Conflicting;
+        let prs = vec![
+            approved,
+            pr(2, Group::Mine),
+            draft,
+            building,
+            failing,
+            asked,
+            conflicted,
+        ];
+        let mut model = Model::default();
+        model.set_state(Some(state(vec![repo(WIDGETS, Rollup::Success, prs)])));
+        model.set_context(Some(WIDGETS.to_string()));
+        model
+    }
+
+    fn press(model: &mut Model, number: u64, group: Group, key: Key) -> Option<Action> {
+        select(model, &dot(number, group));
+        model.action(key)
     }
 
     #[test]
-    fn keys_on_a_pr_awaiting_my_review() {
-        let item = dot(9, Group::RevReq);
+    fn enter_does_what_the_dot_colour_calls_for() {
+        let mut model = one_of_each();
         let slug = || WIDGETS.to_string();
-        let number = 9;
-        assert_eq!(
-            action_on(&item, Key::Enter),
-            Some(Action::PrOpen {
+        let enter = |model: &mut Model, number, group| press(model, number, group, Key::Enter);
+        let merge = Action::PrMerge {
+            slug: slug(),
+            number: 1,
+        };
+        assert_eq!(enter(&mut model, 1, Group::Mine), Some(merge));
+        let review = Action::PrReview {
+            slug: slug(),
+            number: 2,
+        };
+        assert_eq!(enter(&mut model, 2, Group::Mine), Some(review));
+        let ready = Action::PrReady {
+            slug: slug(),
+            number: 3,
+        };
+        assert_eq!(enter(&mut model, 3, Group::Mine), Some(ready));
+        let checks = Action::PrChecks {
+            slug: slug(),
+            number: 4,
+        };
+        assert_eq!(enter(&mut model, 4, Group::Mine), Some(checks));
+        for number in [5, 6, 7] {
+            let fix = Action::PrOpen {
                 slug: slug(),
-                number
-            })
-        );
-        assert_eq!(
-            action_on(&item, Key::Approve),
-            Some(Action::PrApprove {
+                number,
+            };
+            assert_eq!(enter(&mut model, number, Group::RevReq), Some(fix));
+        }
+    }
+
+    #[test]
+    fn letter_keys_mean_the_same_on_every_dot() {
+        let mut model = one_of_each();
+        let slug = || WIDGETS.to_string();
+        for (number, group) in [(2, Group::Mine), (6, Group::RevReq)] {
+            let review = Action::PrReview {
                 slug: slug(),
-                number
-            })
-        );
-        assert_eq!(
-            action_on(&item, Key::Review),
-            Some(Action::PrReview {
+                number,
+            };
+            assert_eq!(press(&mut model, number, group, Key::Review), Some(review));
+            let agent = Action::PrAgentReview {
                 slug: slug(),
-                number
-            })
-        );
-        assert_eq!(action_on(&item, Key::Merge), None);
+                number,
+            };
+            assert_eq!(
+                press(&mut model, number, group, Key::AgentReview),
+                Some(agent)
+            );
+            let chat = Action::PrChat {
+                slug: slug(),
+                number,
+            };
+            assert_eq!(press(&mut model, number, group, Key::Chat), Some(chat));
+            let merge = Action::PrMerge {
+                slug: slug(),
+                number,
+            };
+            assert_eq!(press(&mut model, number, group, Key::Merge), Some(merge));
+        }
     }
 
     #[test]
@@ -775,13 +820,18 @@ mod tests {
         model.step(-1);
         assert_eq!(model.marks(), [3, 5]);
         assert_eq!(model.action(Key::Enter), Some(batch(&[3, 5])));
-        let review = Action::PrsReview {
+        let review = Action::PrsAgentReview {
             slug: WIDGETS.to_string(),
             numbers: vec![3, 5],
         };
-        assert_eq!(model.action(Key::Review), Some(review));
+        assert_eq!(model.action(Key::AgentReview), Some(review));
+        let chat = Action::PrsChat {
+            slug: WIDGETS.to_string(),
+            numbers: vec![3, 5],
+        };
+        assert_eq!(model.action(Key::Chat), Some(chat));
         assert_eq!(model.action(Key::Merge), None);
-        assert_eq!(model.action(Key::Approve), None);
+        assert_eq!(model.action(Key::Review), None);
     }
 
     #[test]

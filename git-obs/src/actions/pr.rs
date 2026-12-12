@@ -8,8 +8,8 @@ use super::term::{BLUE, BOLD, CYAN, GREEN, GREY, RED, YELLOW, paint};
 use crate::gh;
 use crate::state::{Dot, Group, Mergeable, Pr, Review, Rollup};
 
-const VIEW_FIELDS: &str =
-    "files,headRefOid,headRefName,isDraft,mergeable,reviewDecision,statusCheckRollup,author,title";
+const VIEW_FIELDS: &str = "files,headRefOid,headRefName,baseRefName,isDraft,mergeable,\
+     reviewDecision,statusCheckRollup,author,title";
 
 const CHECKS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){\
 repository(owner:$owner,name:$name){autoMergeAllowed pullRequest(number:$number){\
@@ -46,6 +46,8 @@ struct View {
     author: Author,
     head_ref_oid: String,
     head_ref_name: String,
+    #[serde(default)]
+    base_ref_name: String,
     is_draft: bool,
     mergeable: String,
     #[serde(default)]
@@ -114,6 +116,7 @@ pub struct LivePr {
     pub files: Vec<FileChange>,
     pub checks: Checks,
     pub viewer: String,
+    pub base_ref: String,
     check_words: BTreeMap<String, usize>,
     mergeable_word: String,
     review_word: String,
@@ -158,6 +161,7 @@ fn build(number: u64, view: View, checks: Checks, viewer: String) -> LivePr {
         files: view.files,
         checks,
         viewer,
+        base_ref: view.base_ref_name,
         check_words,
         mergeable_word: view.mergeable,
         review_word: view.review_decision,

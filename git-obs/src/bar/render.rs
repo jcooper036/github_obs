@@ -33,10 +33,29 @@ const TRUNK_FIX_KEYS: &str = "enter start a fix agent · esc back";
 const TRUNK_KEYS: &str = "enter build timeline · esc back";
 const ISSUES_KEYS: &str = "enter pick an issue · esc back";
 const PRS_KEYS: &str = "enter pick a pull request · esc back";
-const MINE_KEYS: &str = "enter open agent · m merge · r review · v/* select · esc back";
-const REVREQ_KEYS: &str = "enter open agent · a approve · r review · v/* select · esc back";
-const SELECTING_KEYS: &str = "←/→ extend · enter one agent · r one review · esc clear";
-const SELECTED_KEYS: &str = "enter one agent · r one review · esc clear";
+const SELECTING_KEYS: &str =
+    "←/→ extend · enter one agent · c one chat · g one agent review · esc clear";
+const SELECTED_KEYS: &str = "enter one agent · c one chat · g one agent review · esc clear";
+
+macro_rules! pr_keys {
+    ($enter:literal) => {
+        concat!(
+            "enter ",
+            $enter,
+            " · r review · c chat · g agent review · m merge · v/* select"
+        )
+    };
+}
+
+fn pr_keys(dot: Dot) -> &'static str {
+    match dot {
+        Dot::Approved => pr_keys!("merge"),
+        Dot::Passing => pr_keys!("review"),
+        Dot::Draft => pr_keys!("agent: get it ready"),
+        Dot::Building => pr_keys!("build progress"),
+        Dot::Failing | Dot::ChangesRequested | Dot::Conflict => pr_keys!("agent: fix it"),
+    }
+}
 
 pub fn draw(model: &Model, bright: bool, area: Rect, buf: &mut Buffer) {
     let painter = Painter {
@@ -123,7 +142,7 @@ fn pr_words(pr: &Pr) -> String {
     words.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
-fn describe_pr(pr: &Pr, group: Group) -> (String, &'static str) {
+fn describe_pr(pr: &Pr) -> (String, &'static str) {
     let info = format!(
         "#{} {}{SEPARATOR}{}{SEPARATOR}{}",
         pr.number,
@@ -131,11 +150,7 @@ fn describe_pr(pr: &Pr, group: Group) -> (String, &'static str) {
         pr.author,
         pr_words(pr)
     );
-    let keys = match group {
-        Group::RevReq => REVREQ_KEYS,
-        Group::Mine | Group::Other => MINE_KEYS,
-    };
-    (info, keys)
+    (info, pr_keys(pr.dot()))
 }
 
 fn describe_trunk(repo: &Repo) -> (String, &'static str) {
@@ -329,9 +344,9 @@ impl<'a> Painter<'a> {
                 );
                 Some((info, PRS_KEYS))
             }
-            Item::Pr { number, group } => {
+            Item::Pr { number, .. } => {
                 let pr = self.model.context_repo()?.pr(*number)?;
-                Some(describe_pr(pr, *group))
+                Some(describe_pr(pr))
             }
         }
     }
@@ -491,12 +506,13 @@ mod tests {
 
     #[test]
     fn compact_layout_fits_everything_on_one_row() {
+        let keys = pr_keys(Dot::ChangesRequested);
         let expected = [
-            "● ● │ widgets  12 Issues  6/5 PRs  MyPRs 3/2 ● ◆ ●  RevReq 2 ● ◉",
-            "#9 Change 9 · bob · passing, changes requested  enter open agent · a approve · r review · v/* select · esc back",
-            "",
+            "● ● │ widgets  12 Issues  6/5 PRs  MyPRs 3/2 ● ◆ ●  RevReq 2 ● ◉".to_string(),
+            format!("#9 Change 9 · bob · passing, changes requested  {keys}"),
+            String::new(),
         ];
-        assert_eq!(rows(&focused_on(&asked(9)), 120, 3), expected);
+        assert_eq!(rows(&focused_on(&asked(9)), 160, 3), expected);
         assert_eq!(rows(&model(), 100, 5)[1..], ["", "", "", ""]);
     }
 
@@ -539,11 +555,10 @@ mod tests {
         state.repos[0].prs[2].title = "Rewrite the whole parser from scratch".to_string();
         let mut model = focused_on(&mine(3));
         model.set_state(Some(state));
-        let line = rows(&model, 93, 7).pop().unwrap();
-        assert_eq!(
-            line,
-            "#3 Rewrite the whole parser f…  enter open agent · m merge · r review · v/* select · esc back"
-        );
+        let keys = pr_keys(Dot::Passing);
+        let width = u16::try_from(columns(keys) + 2 + 30).unwrap();
+        let line = rows(&model, width, 7).pop().unwrap();
+        assert_eq!(line, format!("#3 Rewrite the whole parser f…  {keys}"));
     }
 
     #[test]
@@ -574,14 +589,24 @@ mod tests {
             detail(&focused_on(&Item::Prs)),
             "6 open pull requests, 5 not draft  enter pick a pull request · esc back"
         );
+        let wide = |item: &Item| rows(&focused_on(item), 160, 7).pop().unwrap();
         assert_eq!(
-            detail(&focused_on(&mine(5))),
-            "#5 Change 5 · alice · building, review required, queued  enter open agent · m merge · r review · v/* select · esc back"
+            wide(&mine(5)),
+            format!(
+                "#5 Change 5 · alice · building, review required, queued  {}",
+                pr_keys(Dot::Building)
+            )
         );
         assert_eq!(
-            detail(&focused_on(&mine(7))),
-            "#7 Change 7 · alice · draft, passing, review required  enter open agent · m merge · r review · v/* select · esc back"
+            wide(&mine(7)),
+            format!(
+                "#7 Change 7 · alice · draft, passing, review required  {}",
+                pr_keys(Dot::Draft)
+            )
         );
+        assert!(pr_keys(Dot::Approved).starts_with("enter merge"));
+        assert!(pr_keys(Dot::Passing).starts_with("enter review"));
+        assert!(pr_keys(Dot::Conflict).starts_with("enter agent: fix it"));
     }
 
     #[test]
@@ -717,7 +742,7 @@ mod tests {
         model.step(1);
         assert_eq!(
             detail(&model),
-            "2 selected: #3 #5  ←/→ extend · enter one agent · r one review · esc clear"
+            format!("2 selected: #3 #5  {SELECTING_KEYS}")
         );
         let buffer = screen(&model, true, 80, 7);
         let underlined = |x: &u16| buffer[(*x, 3)].modifier.contains(Modifier::UNDERLINED);

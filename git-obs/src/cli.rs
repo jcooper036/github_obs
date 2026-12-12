@@ -114,8 +114,17 @@ pub enum Popup {
     Issues { slug: String },
     #[command(about = "Pick from the open pull requests")]
     Prs { slug: String },
+    #[command(about = "Build progress of a pull request's newest commit, with times")]
+    Checks { slug: String, number: u64 },
     #[command(about = "Show a pull request's files, then approve and merge it")]
     Merge { slug: String, number: u64 },
-    #[command(about = "Show a pull request's files, then approve it")]
-    Approve { slug: String, number: u64 },
+    #[command(
+        about = "Review a pull request in the editor, then offer to merge it if you approved"
+    )]
+    Review {
+        slug: String,
+        number: u64,
+        #[arg(long, value_name = "WINDOW", help = "Tab to return to afterwards")]
+        return_window: Option<String>,
+    },
 }

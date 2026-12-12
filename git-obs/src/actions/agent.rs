@@ -266,6 +266,69 @@ pub fn review_prompt(slug: &str, pr: &Pr) -> String {
     )
 }
 
+pub fn chat_prompt(slug: &str, pr: &Pr) -> String {
+    format!(
+        "The user wants to talk about pull request #{number} in {slug}.\n\n\
+         Repository: {slug}\n\
+         Pull request: #{number}\n\
+         Branch: {branch}\n\
+         State when this was opened from git-obs: {seen}\n\
+         You are in the git worktree that has {branch} checked out.\n\n\
+         Read it so that you can answer questions about it:\n\n    \
+         gh pr view {number} -R {slug} --comments\n    \
+         gh pr diff {number} -R {slug}\n    \
+         gh pr checks {number} -R {slug}\n\n\
+         Then say in a line or two that you are ready, and wait for the user. Do not change \
+         files, push, comment, approve or merge unless the user asks.\n",
+        number = pr.number,
+        branch = pr.head_ref,
+        seen = seen(pr),
+    )
+}
+
+pub fn batch_chat_prompt(slug: &str, members: &[Member]) -> String {
+    format!(
+        "The user wants to talk about {count} pull requests in {slug}.\n\n\
+         Repository: {slug}\n\
+         Each pull request is already checked out in its own git worktree:\n\n\
+         {list}\n\
+         Read each one so that you can answer questions about them:\n\n    \
+         gh pr view <number> -R {slug} --comments\n    \
+         gh pr diff <number> -R {slug}\n    \
+         gh pr checks <number> -R {slug}\n\n\
+         Then say in a line or two that you are ready, and wait for the user. Do not change \
+         files, push, comment, approve or merge unless the user asks.\n",
+        count = members.len(),
+        list = member_list(members),
+    )
+}
+
+pub fn ready_prompt(slug: &str, pr: &Pr) -> String {
+    format!(
+        "Get draft pull request #{number} in {slug} ready for review.\n\n\
+         Repository: {slug}\n\
+         Pull request: #{number}\n\
+         Branch: {branch}\n\
+         State when this was opened from git-obs: {seen}\n\
+         You are in the git worktree that has {branch} checked out.\n\n\
+         Read the pull request first:\n\n    \
+         gh pr view {number} -R {slug} --comments\n    \
+         gh pr diff {number} -R {slug}\n    \
+         gh pr checks {number} -R {slug}\n    \
+         gh pr view {number} -R {slug} --json baseRefName,mergeable,mergeStateStatus,reviewDecision\n\n\
+         {CONFLICT_CHECK}\n\
+         Finish what is unfinished: whatever its description, comments or the code mark as \
+         remaining, anything in this list that applies, and a description that says what the \
+         change does now.\n\n\
+         {WORK_RULES}\n\
+         Push to the pull request's branch ({branch}). When nothing is left, mark it ready:\n\n    \
+         gh pr ready {number} -R {slug}\n",
+        number = pr.number,
+        branch = pr.head_ref,
+        seen = seen(pr),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -441,5 +504,22 @@ mod tests {
         assert!(review.contains("- #7  branch fix/b"));
         assert!(review.contains("gh pr comment <number> -R acme/widgets"));
         assert!(review.contains("Do not push commits"));
+    }
+
+    #[test]
+    fn a_chat_agent_reads_and_waits() {
+        let chat = chat_prompt("acme/widgets", &pr(42, "fix/login", Mergeable::Mergeable));
+        assert!(chat.contains("wants to talk about pull request #42 in acme/widgets"));
+        assert!(chat.contains("gh pr diff 42 -R acme/widgets"));
+        assert!(chat.contains("wait for the user"));
+        assert!(chat.contains("Do not change files, push, comment, approve or merge unless"));
+    }
+
+    #[test]
+    fn a_draft_agent_finishes_the_work_and_marks_it_ready() {
+        let ready = ready_prompt("acme/widgets", &pr(42, "fix/login", Mergeable::Mergeable));
+        assert!(ready.contains("Get draft pull request #42 in acme/widgets ready for review"));
+        assert!(ready.contains("git merge-tree --write-tree --name-only HEAD origin/<base>"));
+        assert!(ready.contains("gh pr ready 42 -R acme/widgets"));
     }
 }

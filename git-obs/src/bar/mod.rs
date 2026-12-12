@@ -269,10 +269,16 @@ impl<'a> App<'a> {
 
     fn queue(&mut self, action: Action) {
         let wait = match &action {
-            Action::PrOpen { number, .. } | Action::PrReview { number, .. } => {
+            Action::PrOpen { number, .. }
+            | Action::PrReady { number, .. }
+            | Action::PrReview { number, .. }
+            | Action::PrAgentReview { number, .. }
+            | Action::PrChat { number, .. } => {
                 Some(format!("preparing the worktree for #{number}…"))
             }
-            Action::PrsOpen { numbers, .. } | Action::PrsReview { numbers, .. } => {
+            Action::PrsOpen { numbers, .. }
+            | Action::PrsAgentReview { numbers, .. }
+            | Action::PrsChat { numbers, .. } => {
                 Some(format!("preparing {} worktrees…", numbers.len()))
             }
             _ => None,

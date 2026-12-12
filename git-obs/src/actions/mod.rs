@@ -3,6 +3,7 @@ mod manifest;
 mod merge;
 mod pick;
 mod pr;
+mod review;
 mod runs;
 mod term;
 
@@ -141,24 +142,67 @@ fn prs_agent(
     agent::alias(&ctx.home.agents_path(), &keys, &block, exists)
 }
 
+fn review_tab(ctx: &ActionCtx, slug: &str, number: u64) -> Result<()> {
+    let repo = repo(ctx, slug)?;
+    let pr = repo
+        .pr(number)
+        .with_context(|| format!("{slug}#{number} is not in the polled state"))?;
+    let label = format!("review {}#{number}", repo.name());
+    let home = ctx.home.root().to_string_lossy();
+    let id = number.to_string();
+    let args = [
+        "--home",
+        home.as_ref(),
+        "popup",
+        "review",
+        slug,
+        &id,
+        "--return-window",
+        ctx.window_id,
+    ];
+    let command = layout::own_command(&args)?;
+    let open = || {
+        let cwd = worktree::ensure(&repo.path, &pr.head_ref)?;
+        layout::open_tab(ctx.session, &label, &command, &cwd)
+    };
+    let exists = |block: &str| rexctl::block_exists(ctx.session, block);
+    let key = format!("my-review:{slug}#{number}");
+    match agent::ensure(&ctx.home.agents_path(), &key, exists, open)? {
+        agent::Outcome::Reused(block) => rexctl::focus_block(ctx.session, &block),
+        agent::Outcome::Opened(_) => Ok(()),
+    }
+}
+
 pub fn run(ctx: &ActionCtx, action: &Action) -> Result<()> {
     match action {
         Action::Trunk { slug } => trunk(ctx, slug),
         Action::Issues { slug } => float(ctx, slug, &["issues", slug]),
         Action::Prs { slug } => float(ctx, slug, &["prs", slug]),
         Action::PrOpen { slug, number } => pr_agent(ctx, slug, *number, "pr", agent::fix_prompt),
-        Action::PrReview { slug, number } => {
-            pr_agent(ctx, slug, *number, "review", agent::review_prompt)
+        Action::PrReady { slug, number } => {
+            pr_agent(ctx, slug, *number, "ready", agent::ready_prompt)
+        }
+        Action::PrAgentReview { slug, number } => {
+            pr_agent(ctx, slug, *number, "agent-review", agent::review_prompt)
+        }
+        Action::PrChat { slug, number } => pr_agent(ctx, slug, *number, "chat", agent::chat_prompt),
+        Action::PrReview { slug, number } => review_tab(ctx, slug, *number),
+        Action::PrChecks { slug, number } => {
+            float(ctx, slug, &["checks", slug, &number.to_string()])
         }
         Action::PrMerge { slug, number } => float(ctx, slug, &["merge", slug, &number.to_string()]),
-        Action::PrApprove { slug, number } => {
-            float(ctx, slug, &["approve", slug, &number.to_string()])
-        }
         Action::PrsOpen { slug, numbers } => {
             prs_agent(ctx, slug, numbers, "pr", agent::batch_fix_prompt)
         }
-        Action::PrsReview { slug, numbers } => {
-            prs_agent(ctx, slug, numbers, "review", agent::batch_review_prompt)
+        Action::PrsAgentReview { slug, numbers } => prs_agent(
+            ctx,
+            slug,
+            numbers,
+            "agent-review",
+            agent::batch_review_prompt,
+        ),
+        Action::PrsChat { slug, numbers } => {
+            prs_agent(ctx, slug, numbers, "chat", agent::batch_chat_prompt)
         }
     }
 }
@@ -175,8 +219,13 @@ fn show(home: &Home, popup: &Popup) -> Result<()> {
         Popup::Runs { slug } => runs::run(home, slug),
         Popup::Issues { slug } => pick::run(slug, pick::Kind::Issues),
         Popup::Prs { slug } => pick::run(slug, pick::Kind::Prs),
+        Popup::Checks { slug, number } => runs::run_pr(slug, *number),
         Popup::Merge { slug, number } => merge::run(home, slug, *number),
-        Popup::Approve { slug, number } => merge::approve(home, slug, *number),
+        Popup::Review {
+            slug,
+            number,
+            return_window,
+        } => review::run(home, slug, *number, return_window.as_deref()),
     }
 }
 
@@ -185,7 +234,7 @@ pub fn popup(home: &Home, popup: Popup) -> Result<()> {
     if let Err(err) = &outcome {
         println!("{}", term::paint(term::RED, &format!("error: {err:#}")));
     }
-    let acted = matches!(popup, Popup::Merge { .. } | Popup::Approve { .. });
+    let acted = matches!(popup, Popup::Merge { .. });
     if acted || outcome.is_err() {
         term::wait_for_key()?;
     }

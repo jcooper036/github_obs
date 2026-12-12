@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::gh;
 use crate::home::Home;
 use crate::queue::{self, QueueEntry};
-use crate::state::Dot;
+use crate::state::{Dot, Rollup};
 use crate::worktree;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,20 +272,30 @@ pub fn run(home: &Home, slug: &str, number: u64) -> Result<()> {
     .follow(&plan.steps)
 }
 
-pub fn approve(home: &Home, slug: &str, number: u64) -> Result<()> {
-    let live = pr::fetch(slug, number)?;
-    pr::show(slug, &live);
-    if !term::confirm(&format!("approve #{number}?"))? {
-        println!("nothing was changed");
+pub fn approved_steps(live: &LivePr) -> Vec<Step> {
+    let steps: &[Step] = match live.pr.rollup {
+        Rollup::Pending => {
+            building_steps(live.checks.required_pending, live.checks.auto_merge_allowed)
+        }
+        _ => &[Step::Merge],
+    };
+    steps
+        .iter()
+        .copied()
+        .filter(|step| *step != Step::Approve)
+        .collect()
+}
+
+pub fn merge_approved(home: &Home, slug: &str, live: &LivePr) -> Result<()> {
+    let steps = approved_steps(live);
+    let words: Vec<&str> = steps.iter().map(|step| step.words()).collect();
+    let sha = live.pr.head_sha.get(..7).unwrap_or(&live.pr.head_sha);
+    let question = format!("{} #{} at {sha}?", words.join(", then "), live.pr.number);
+    if !term::confirm(&question)? {
+        println!("approved, not merged");
         return Ok(());
     }
-    let session = Session {
-        home,
-        slug,
-        live: &live,
-    };
-    session.call(Call::Approve)?;
-    session.refresh()
+    Session { home, slug, live }.follow(&steps)
 }
 
 #[cfg(test)]
@@ -373,6 +383,26 @@ mod tests {
         assert_eq!(
             gh_args(Call::Ready, "acme/widgets", 42, "abc123").join(" "),
             "pr ready 42 -R acme/widgets"
+        );
+    }
+
+    fn approved(state: &str, auto_merge: bool, required: bool) -> LivePr {
+        let view = r#"{"title":"T","author":{"login":"bot"},"headRefOid":"abc","headRefName":"fix/a","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"APPROVED","files":[],"statusCheckRollup":[]}"#;
+        let checks = pr::fixtures::checks(state, auto_merge, required);
+        pr::parse(7, view, &checks, "alice").unwrap()
+    }
+
+    #[test]
+    fn after_my_approval_nothing_approves_again() {
+        assert_eq!(approved_steps(&approved("SUCCESS", false, false)), [Merge]);
+        assert_eq!(approved_steps(&approved("PENDING", false, false)), [Queue]);
+        assert_eq!(
+            approved_steps(&approved("PENDING", true, true)),
+            [AutoMerge]
+        );
+        assert_eq!(
+            approved_steps(&approved("PENDING", false, true)),
+            [OfferAutoMerge]
         );
     }
 }

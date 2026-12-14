@@ -14,6 +14,7 @@ pub enum Action {
     PrChat { slug: String, number: u64 },
     PrChecks { slug: String, number: u64 },
     PrMerge { slug: String, number: u64 },
+    PrClose { slug: String, number: u64 },
     PrsOpen { slug: String, numbers: Vec<u64> },
     PrsAgentReview { slug: String, numbers: Vec<u64> },
     PrsChat { slug: String, numbers: Vec<u64> },

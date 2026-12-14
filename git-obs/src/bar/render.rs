@@ -44,7 +44,7 @@ macro_rules! pr_keys {
         concat!(
             "enter ",
             $enter,
-            " · r review · c chat · g agent review · m merge · v/* select"
+            " · r review · c chat · g agent review · m merge · x close · v/* select"
         )
     };
 }

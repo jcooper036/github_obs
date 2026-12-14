@@ -64,6 +64,7 @@ fn pr_action(key: Key, dot: Dot, slug: String, number: u64) -> Option<Action> {
         Key::AgentReview => Some(Action::PrAgentReview { slug, number }),
         Key::Chat => Some(Action::PrChat { slug, number }),
         Key::Merge => Some(Action::PrMerge { slug, number }),
+        Key::Close => Some(Action::PrClose { slug, number }),
         _ => None,
     }
 }
@@ -641,7 +642,13 @@ mod tests {
             action_on(&Item::Prs, Key::Enter),
             Some(Action::Prs { slug: slug() })
         );
-        for key in [Key::Merge, Key::Review, Key::AgentReview, Key::Chat] {
+        for key in [
+            Key::Merge,
+            Key::Close,
+            Key::Review,
+            Key::AgentReview,
+            Key::Chat,
+        ] {
             assert_eq!(action_on(&trunk(WIDGETS), key), None);
             assert_eq!(action_on(&Item::Issues, key), None);
             assert_eq!(action_on(&Item::Prs, key), None);
@@ -743,6 +750,11 @@ mod tests {
                 number,
             };
             assert_eq!(press(&mut model, number, group, Key::Merge), Some(merge));
+            let close = Action::PrClose {
+                slug: slug(),
+                number,
+            };
+            assert_eq!(press(&mut model, number, group, Key::Close), Some(close));
         }
     }
 
@@ -840,6 +852,7 @@ mod tests {
         };
         assert_eq!(model.action(Key::Chat), Some(chat));
         assert_eq!(model.action(Key::Merge), None);
+        assert_eq!(model.action(Key::Close), None);
         assert_eq!(model.action(Key::Review), None);
     }
 

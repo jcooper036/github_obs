@@ -1,6 +1,7 @@
 use std::env;
 use std::path::Path;
 use std::process::Command;
+use std::thread;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -149,9 +150,12 @@ fn fetch_reviews(slug: &str, number: u64) -> Result<Vec<Submitted>> {
     serde_json::from_str(&json).context("parsing the pull request's reviews")
 }
 
-fn catch_up(dir: &Path, branch: &str) {
-    if let Err(err) = proc::capture("git", &["pull", "--ff-only", "origin", branch], Some(dir)) {
-        let note = format!("the worktree was not updated to the newest {branch}: {err:#}");
+fn catch_up(dir: &Path) {
+    let pulled = proc::capture("git", &["rev-parse", "--abbrev-ref", "HEAD"], Some(dir)).and_then(
+        |branch| proc::capture("git", &["pull", "--ff-only", "origin", &branch], Some(dir)),
+    );
+    if let Err(err) = pulled {
+        let note = format!("the worktree was not updated to the newest commit: {err:#}");
         println!("{}", paint(YELLOW, &note));
     }
 }
@@ -222,15 +226,22 @@ fn after(
     }
 }
 
+fn sit(config: &Config, home: &Home, slug: &str, number: u64, dir: &Path) -> Result<bool> {
+    thread::scope(|scope| {
+        let fetched = scope.spawn(|| pr::fetch(slug, number));
+        catch_up(dir);
+        let since = Utc::now() - TimeDelta::seconds(CLOCK_SLACK_SECONDS);
+        edit(&config.review_command, slug, number)?;
+        let opened = fetched.join().expect("the pull request fetch panicked")?;
+        after(home, slug, &opened, since, dir)
+    })
+}
+
 pub fn run(home: &Home, slug: &str, number: u64) -> Result<()> {
     let config = Config::load(home)?;
     let dir = env::current_dir().context("reading the current directory")?;
     println!("{}", paint(GREY, &format!("opening {slug}#{number}…")));
-    let opened = pr::fetch(slug, number)?;
-    catch_up(&dir, &opened.pr.head_ref);
-    let since = Utc::now() - TimeDelta::seconds(CLOCK_SLACK_SECONDS);
-    edit(&config.review_command, slug, number)?;
-    let outcome = after(home, slug, &opened, since, &dir);
+    let outcome = sit(&config, home, slug, number, &dir);
     home.touch(&home.refresh_path())?;
     if outcome? {
         term::wait_for_key()?;

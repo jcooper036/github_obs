@@ -212,7 +212,9 @@ fn probe() -> Result<()> {
 }
 
 fn show(home: &Home, popup: &Popup) -> Result<()> {
-    probe()?;
+    if !matches!(popup, Popup::Review { .. }) {
+        probe()?;
+    }
     match popup {
         Popup::Runs { slug } => runs::run(home, slug),
         Popup::Issues { slug } => pick::run(slug, pick::Kind::Issues),

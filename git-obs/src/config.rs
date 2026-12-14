@@ -43,7 +43,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             agent: "omp".to_string(),
-            review_command: "nvim -c 'Octo review'".to_string(),
+            review_command: "nvim -c 'Octo pr edit {number} {slug}' -c 'Octo review'".to_string(),
             logins: Vec::new(),
             poll_seconds: 10,
             full_refresh_seconds: 60,

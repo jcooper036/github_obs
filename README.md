@@ -94,6 +94,7 @@ A pull request that requests your review is in RevReq and nowhere else until you
 | any dot | `c` | agent pane that reads the pull request and waits for your questions |
 | any dot | `g` | agent pane: review and post it as a comment |
 | any dot | `m` | file manifest, then approve and squash-merge |
+| any dot | `x` | file manifest, then close with a comment you type; empty cancels |
 | any dot | `v`, then left/right | select a run of dots in the group; shift+left/right does the same |
 | any dot | `*` | select every dot in the group with the same colour |
 | selection | Enter, `c`, `g` | one agent pane for all of them, started in the repository checkout |
@@ -112,7 +113,7 @@ The agent is told to do everything reviews requested, including requests that wi
 
 ### A selection is one piece of work
 
-A selection stays inside one group. Its agent gets every pull request's branch and worktree, is told to find what they have in common before changing any of them, and reports which ones change the same files, since merging one of those makes the others conflict again. `r` and `m` do nothing on a selection: a review is one pull request, and each merge shows its own files and is pinned to its own commit. Esc clears the selection.
+A selection stays inside one group. Its agent gets every pull request's branch and worktree, is told to find what they have in common before changing any of them, and reports which ones change the same files, since merging one of those makes the others conflict again. `r`, `m` and `x` do nothing on a selection: a review is one pull request, and each merge shows its own files and is pinned to its own commit. Esc clears the selection.
 
 ### Merges are pinned to the commit you saw
 

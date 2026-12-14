@@ -118,6 +118,8 @@ pub enum Popup {
     Checks { slug: String, number: u64 },
     #[command(about = "Show a pull request's files, then approve and merge it")]
     Merge { slug: String, number: u64 },
+    #[command(about = "Show a pull request's files, then close it with a comment")]
+    Close { slug: String, number: u64 },
     #[command(
         about = "Review a pull request in the editor, then offer to merge it if you approved"
     )]

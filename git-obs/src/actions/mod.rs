@@ -1,4 +1,5 @@
 mod agent;
+mod close;
 mod manifest;
 mod merge;
 mod pick;
@@ -189,6 +190,7 @@ pub fn run(ctx: &ActionCtx, action: &Action) -> Result<()> {
             float(ctx, slug, &["checks", slug, &number.to_string()])
         }
         Action::PrMerge { slug, number } => float(ctx, slug, &["merge", slug, &number.to_string()]),
+        Action::PrClose { slug, number } => float(ctx, slug, &["close", slug, &number.to_string()]),
         Action::PrsOpen { slug, numbers } => {
             prs_agent(ctx, slug, numbers, "pr", agent::batch_fix_prompt)
         }
@@ -219,6 +221,7 @@ fn show(home: &Home, popup: &Popup) -> Result<()> {
         Popup::Prs { slug } => pick::run(slug, pick::Kind::Prs),
         Popup::Checks { slug, number } => runs::run_pr(slug, *number),
         Popup::Merge { slug, number } => merge::run(home, slug, *number),
+        Popup::Close { slug, number } => close::run(home, slug, *number),
         Popup::Review { slug, number } => review::run(home, slug, *number),
     }
 }
@@ -228,7 +231,7 @@ pub fn popup(home: &Home, popup: Popup) -> Result<()> {
     if let Err(err) = &outcome {
         println!("{}", term::paint(term::RED, &format!("error: {err:#}")));
     }
-    let acted = matches!(popup, Popup::Merge { .. });
+    let acted = matches!(popup, Popup::Merge { .. } | Popup::Close { .. });
     if acted || outcome.is_err() {
         term::wait_for_key()?;
     }

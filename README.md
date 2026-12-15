@@ -103,7 +103,7 @@ Arrow keys move between items and rows. Agent panes open as a column on the righ
 
 ### Your review runs in Octo, and git-obs handles the merge
 
-`r` opens a floating window over the tab, in the pull request's worktree, and runs `review_command` from the config, by default `nvim -c 'Octo review'`. Comments and the decision are made there: `,ca` comments on a line or selection, `,vs` opens the submit window, then `,a` approves, `,c` comments and `,r` requests changes. `,?` lists the keys for the buffer you are in. The Octo setup is in `nvim/custom/plugins.lua`.
+`r` opens a floating window over the tab, in the pull request's worktree, and runs `review_command` from the config, by default `nvim -c 'Octo pr edit {number} {slug}' -c 'Octo review'`. The first tab is the pull request itself, with its description and existing comments, and the second is the diff; `gt` switches between them. The pull request is fetched while the editor starts, so a failed fetch is reported when the editor exits. Comments and the decision are made there: `,ca` comments on a line or selection, `,vs` opens the submit window, then `,a` approves, `,c` comments and `,r` requests changes. `,?` lists the keys for the buffer you are in. The Octo setup is in `nvim/custom/plugins.lua`.
 
 When the editor exits, git-obs looks at what you submitted. After an approval it offers to merge; on your own pull request, which GitHub will not let you approve, it offers without one. It refuses, saying why, if the branch moved since the review opened, checks are failing, it conflicts with its base, a review requests changes, or it is a draft. A build still running is not a refusal: it merges when green. A review left unsubmitted is reported as pending.
 

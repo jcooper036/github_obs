@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::thread;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -175,25 +176,37 @@ pub fn parse(number: u64, view_json: &str, checks_json: &str, viewer: &str) -> R
 }
 
 pub fn fetch(slug: &str, number: u64) -> Result<LivePr> {
-    let viewer = gh::run(&["api", "user", "--jq", ".login"])?;
     let (owner, name) = slug
         .split_once('/')
         .with_context(|| format!("{slug} is not OWNER/NAME"))?;
     let id = number.to_string();
-    let view = gh::run(&["pr", "view", &id, "-R", slug, "--json", VIEW_FIELDS])?;
-    let checks = gh::run(&[
-        "api",
-        "graphql",
-        "-f",
-        &format!("owner={owner}"),
-        "-f",
-        &format!("name={name}"),
-        "-F",
-        &format!("number={number}"),
-        "-f",
-        &format!("query={CHECKS_QUERY}"),
-    ])?;
-    parse(number, &view, &checks, &viewer)
+    let owner = format!("owner={owner}");
+    let name = format!("name={name}");
+    let number_field = format!("number={number}");
+    let query = format!("query={CHECKS_QUERY}");
+    let (viewer, view, checks) = thread::scope(|scope| {
+        let viewer = scope.spawn(|| gh::run(&["api", "user", "--jq", ".login"]));
+        let view = scope.spawn(|| gh::run(&["pr", "view", &id, "-R", slug, "--json", VIEW_FIELDS]));
+        let checks = gh::run(&[
+            "api",
+            "graphql",
+            "-f",
+            &owner,
+            "-f",
+            &name,
+            "-F",
+            &number_field,
+            "-f",
+            &query,
+        ]);
+        let joined = "a gh call panicked";
+        (
+            viewer.join().expect(joined),
+            view.join().expect(joined),
+            checks,
+        )
+    });
+    parse(number, &view?, &checks?, &viewer?)
 }
 
 pub fn dot_words(dot: Dot) -> &'static str {

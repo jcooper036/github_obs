@@ -53,7 +53,7 @@ While open, it polls every `poll_seconds` (default 10) when the tab is visible, 
 
 Rex does not say which session the app is showing, so a bar in the active tab of any session counts as visible. This costs nothing extra: requests depend on the tracked repositories, not on the number of bars. On a machine without `lsappinfo` and `ioreg`, such as a remote Linux session, Rex focus and idleness are unknown and treated as open; `git-obs` writes the state to `poller.log` as `event=gate`.
 
-All of these are in `~/.git_tools/config.toml`, which `git-obs` creates with the defaults on first run.
+All of these are in `~/.git_tools/config.toml`, which `git-obs` creates empty on first run and rewrites with only the settings that differ from the defaults. A setting you leave out follows the default in the installed version, so a changed default reaches you on the next install. A setting that differs stays as you wrote it; one that equals the default is dropped the next time `git-obs` rewrites the file, for example on `add` or `rm`.
 
 A braille spinner at the right end of the bar's first row shows while a poll is in flight, for at least 0.8 seconds. The poller writes `~/.git_tools/polling` for the length of the poll and the bars watch it.
 

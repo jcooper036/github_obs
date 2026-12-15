@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::merge;
 use super::pr::{self, LivePr};
-use super::term::{self, GREEN, GREY, RED, YELLOW, paint};
+use super::term::{GREEN, GREY, YELLOW, paint};
 use crate::config::Config;
 use crate::gh;
 use crate::home::Home;
@@ -192,41 +192,32 @@ fn offer_merge(home: &Home, slug: &str, opened: &LivePr, dir: &Path) -> Result<(
     if reasons.is_empty() {
         return merge::merge_approved(home, slug, &live);
     }
-    println!("{}", paint(RED, &format!("not merging #{number}:")));
-    for reason in reasons {
-        println!("  - {reason}");
-    }
-    Ok(())
+    let listed: Vec<String> = reasons
+        .iter()
+        .map(|reason| format!("  - {reason}"))
+        .collect();
+    bail!("not merging #{number}:\n{}", listed.join("\n"))
 }
 
-fn after(
-    home: &Home,
-    slug: &str,
-    opened: &LivePr,
-    since: DateTime<Utc>,
-    dir: &Path,
-) -> Result<bool> {
+fn after(home: &Home, slug: &str, opened: &LivePr, since: DateTime<Utc>, dir: &Path) -> Result<()> {
     let number = opened.pr.number;
     let reviews = fetch_reviews(slug, number)?;
     match next(
         verdict(&reviews, &opened.viewer, since),
         opened.author_is_viewer(),
     ) {
-        Next::Close => Ok(false),
+        Next::Close => Ok(()),
         Next::ReportPending => {
             println!(
                 "your review of #{number} is still pending: its comments are saved on GitHub and nobody else can see them until you submit"
             );
-            Ok(true)
+            Ok(())
         }
-        Next::OfferMerge => {
-            offer_merge(home, slug, opened, dir)?;
-            Ok(true)
-        }
+        Next::OfferMerge => offer_merge(home, slug, opened, dir),
     }
 }
 
-fn sit(config: &Config, home: &Home, slug: &str, number: u64, dir: &Path) -> Result<bool> {
+fn sit(config: &Config, home: &Home, slug: &str, number: u64, dir: &Path) -> Result<()> {
     thread::scope(|scope| {
         let fetched = scope.spawn(|| pr::fetch(slug, number));
         catch_up(dir);
@@ -243,10 +234,7 @@ pub fn run(home: &Home, slug: &str, number: u64) -> Result<()> {
     println!("{}", paint(GREY, &format!("opening {slug}#{number}…")));
     let outcome = sit(&config, home, slug, number, &dir);
     home.touch(&home.refresh_path())?;
-    if outcome? {
-        term::wait_for_key()?;
-    }
-    Ok(())
+    outcome
 }
 
 #[cfg(test)]

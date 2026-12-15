@@ -1,11 +1,11 @@
 use std::io::{ErrorKind, Write};
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, Utc};
 use serde::Deserialize;
 
-use super::term::{self, YELLOW, paint, shell_quote};
+use super::term::shell_quote;
 use crate::gh;
 
 const TITLE_WIDTH: usize = 70;
@@ -102,11 +102,7 @@ pub fn run(slug: &str, kind: Kind) -> Result<()> {
     let mut child = match spawned {
         Ok(child) => child,
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            println!(
-                "{}",
-                paint(YELLOW, "fzf is not installed; the picker needs it")
-            );
-            return term::wait_for_key();
+            bail!("fzf is not installed; the picker needs it");
         }
         Err(err) => return Err(err).context("running fzf"),
     };

@@ -233,8 +233,7 @@ pub fn popup(home: &Home, popup: Popup) -> Result<()> {
     if let Err(err) = &outcome {
         println!("{}", term::paint(term::RED, &format!("error: {err:#}")));
     }
-    let acted = matches!(popup, Popup::Merge { .. } | Popup::Close { .. });
-    if acted || outcome.is_err() {
+    if outcome.is_err() {
         term::wait_for_key()?;
     }
     Ok(())

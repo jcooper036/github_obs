@@ -78,8 +78,16 @@ impl Config {
     pub fn save(&self, home: &Home) -> Result<()> {
         home.ensure()?;
         let path = home.config_path();
-        let text = toml::to_string_pretty(self).context("serializing the config")?;
+        let text = self.overrides()?;
         fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+    }
+
+    fn overrides(&self) -> Result<String> {
+        let mut table = toml::Table::try_from(self).context("serializing the config")?;
+        let defaults =
+            toml::Table::try_from(Self::default()).context("serializing the defaults")?;
+        table.retain(|key, value| defaults.get(key) != Some(value));
+        toml::to_string_pretty(&table).context("serializing the config")
     }
 
     pub fn repo(&self, slug: &str) -> Option<&RepoEntry> {
@@ -155,6 +163,40 @@ mod tests {
         );
         assert_eq!(parse_slug("https://gitlab.com/acme/widgets.git"), None);
         assert_eq!(parse_slug("https://github.com/acme"), None);
+    }
+
+    #[test]
+    fn saving_keeps_only_what_differs_from_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::resolve(Some(dir.path().to_path_buf())).unwrap();
+        let mut config = Config {
+            poll_seconds: 30,
+            ..Config::default()
+        };
+        config.add(RepoEntry {
+            slug: "acme/widgets".to_string(),
+            path: PathBuf::from("/src/widgets"),
+        });
+        config.save(&home).unwrap();
+
+        let text = fs::read_to_string(home.config_path()).unwrap();
+        assert!(text.contains("poll_seconds = 30"));
+        assert!(text.contains("acme/widgets"));
+        assert!(!text.contains("review_command"));
+        assert!(!text.contains("agent"));
+
+        let loaded = Config::load(&home).unwrap();
+        assert_eq!(loaded.poll_seconds, 30);
+        assert_eq!(loaded.review_command, Config::default().review_command);
+        assert_eq!(loaded.repos, config.repos);
+    }
+
+    #[test]
+    fn a_fresh_config_file_is_empty_so_defaults_follow_the_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::resolve(Some(dir.path().to_path_buf())).unwrap();
+        Config::seed(&home).unwrap();
+        assert_eq!(fs::read_to_string(home.config_path()).unwrap(), "");
     }
 
     #[test]

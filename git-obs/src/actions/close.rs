@@ -1,9 +1,9 @@
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use super::pr;
-use super::term::{self, GREY, RED, paint};
+use super::term::{self, GREY, paint};
 use crate::gh;
 use crate::home::Home;
 
@@ -34,8 +34,7 @@ pub fn run(home: &Home, slug: &str, number: u64) -> Result<()> {
         .status()
         .context("running gh")?;
     if !status.success() {
-        println!("{}", paint(RED, &format!("gh exited with {status}")));
-        return Ok(());
+        bail!("gh exited with {status}");
     }
     home.touch(&home.refresh_path())
 }

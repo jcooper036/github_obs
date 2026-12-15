@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::Utc;
 
 use super::pr::{self, LivePr};
@@ -208,7 +208,7 @@ impl Session<'_> {
                 if !skipped.is_empty() {
                     println!("not run: {}", skipped.join(", "));
                 }
-                break;
+                bail!("{} failed", step.words());
             }
         }
         Ok(())
@@ -236,8 +236,7 @@ fn permitted(plan: &Plan, live: &LivePr) -> Result<bool> {
         Gate::Confirm => term::confirm(&format!("{}?", summary(plan, live))),
         Gate::Blocked => {
             println!("{}", paint(RED, &warning));
-            println!("it cannot be merged from here until the conflict is resolved");
-            Ok(false)
+            bail!("it cannot be merged from here until the conflict is resolved")
         }
         Gate::Force => {
             println!("{}", paint(RED, &warning));

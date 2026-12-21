@@ -215,7 +215,10 @@ impl<'a> App<'a> {
             (false, true) => Some(Level::Pane),
             (false, false) => Some(Level::Tab),
         };
-        let changed = self.mark.observe(level, Utc::now().timestamp_millis());
+        let context = self.tracker.context();
+        let changed = self
+            .mark
+            .observe(level, context, Utc::now().timestamp_millis());
         if !changed && !self.presence.due() {
             return;
         }

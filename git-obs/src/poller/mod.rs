@@ -279,13 +279,13 @@ impl<'a> Poller<'a> {
         }
         self.last_poll = Some(Instant::now());
         self.home.touch(&self.home.polling_path())?;
-        let outcome = self.poll(now);
+        let outcome = self.poll(now, woke);
         let cleared = fs::remove_file(self.home.polling_path());
         outcome?;
         cleared.context("clearing the polling marker")
     }
 
-    fn poll(&mut self, now: DateTime<Utc>) -> Result<()> {
+    fn poll(&mut self, now: DateTime<Utc>, woke: bool) -> Result<()> {
         self.check_repos(now)?;
         let inputs = RefreshInputs {
             now,
@@ -295,6 +295,7 @@ impl<'a> Poller<'a> {
                 .home
                 .modified(&self.home.refresh_path())
                 .map(DateTime::<Utc>::from),
+            woke,
             full_refresh_seconds: self.config.full_refresh_seconds,
             graphql_exhausted: self
                 .budget

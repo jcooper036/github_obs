@@ -9,6 +9,7 @@ pub enum Reason {
     NoState,
     Dirty,
     Requested,
+    Woke,
     Timed,
 }
 
@@ -18,6 +19,7 @@ impl Reason {
             Self::NoState => "no_state",
             Self::Dirty => "dirty",
             Self::Requested => "refresh_file",
+            Self::Woke => "woke",
             Self::Timed => "timed",
         }
     }
@@ -36,6 +38,7 @@ pub struct RefreshInputs {
     pub refreshed_at: Option<DateTime<Utc>>,
     pub dirty: bool,
     pub requested_at: Option<DateTime<Utc>>,
+    pub woke: bool,
     pub full_refresh_seconds: u64,
     pub graphql_exhausted: bool,
 }
@@ -49,6 +52,9 @@ fn wanted(inputs: &RefreshInputs) -> Option<Reason> {
     }
     if inputs.requested_at.is_some_and(|at| at > refreshed_at) {
         return Some(Reason::Requested);
+    }
+    if inputs.woke {
+        return Some(Reason::Woke);
     }
     let elapsed = (inputs.now - refreshed_at).num_seconds();
     let due = i64::try_from(inputs.full_refresh_seconds).unwrap_or(i64::MAX);
@@ -156,6 +162,7 @@ mod tests {
             refreshed_at: Some(at(0)),
             dirty: false,
             requested_at: None,
+            woke: false,
             full_refresh_seconds: 60,
             graphql_exhausted: false,
         }
@@ -210,6 +217,20 @@ mod tests {
         };
         assert_eq!(refresh(&stale), Decision::Skip);
         assert_eq!(refresh(&fresh), Decision::Refresh(Reason::Requested));
+    }
+
+    #[test]
+    fn arriving_refreshes_in_full_even_when_nothing_changed() {
+        let woke = RefreshInputs {
+            woke: true,
+            ..quiet()
+        };
+        assert_eq!(refresh(&woke), Decision::Refresh(Reason::Woke));
+        let throttled = RefreshInputs {
+            graphql_exhausted: true,
+            ..woke
+        };
+        assert_eq!(refresh(&throttled), Decision::Throttled(Reason::Woke));
     }
 
     #[test]

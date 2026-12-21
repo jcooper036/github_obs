@@ -76,7 +76,7 @@ A session on another machine gets its bar from that machine: `ctrl+a>g` runs `gi
 | green | ready, build passing |
 | diamond | queued to merge when green |
 
-A pull request that requests your review is in RevReq and nowhere else until you review it.
+A pull request that requests your review is in RevReq and nowhere else until you review it. Asking for your review again after you requested changes clears the red ring: it shows the same dot as a first request, and Enter opens the review.
 
 ### Keys
 

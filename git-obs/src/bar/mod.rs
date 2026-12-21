@@ -3,7 +3,7 @@ mod feed;
 #[cfg(test)]
 mod fixtures;
 mod input;
-mod model;
+pub(crate) mod model;
 mod render;
 
 use std::env;

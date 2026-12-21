@@ -291,9 +291,10 @@ impl From<MergeableState> for Mergeable {
     }
 }
 
-fn review(decision: Option<ReviewDecision>) -> Review {
+fn review(decision: Option<ReviewDecision>, review_requested: bool) -> Review {
     match decision {
         Some(ReviewDecision::Approved) => Review::Approved,
+        Some(ReviewDecision::ChangesRequested) if review_requested => Review::Required,
         Some(ReviewDecision::ChangesRequested) => Review::ChangesRequested,
         Some(ReviewDecision::ReviewRequired) => Review::Required,
         None => Review::None,
@@ -447,8 +448,9 @@ impl Grouping<'_> {
     fn pr(&self, slug: &str, node: PrNode) -> Pr {
         let author = node.author.map(|author| author.login).unwrap_or_default();
         let key = pr_key(slug, node.number);
+        let review_requested = self.membership.review_requested.contains(&key);
         let group = group_for(
-            self.membership.review_requested.contains(&key),
+            review_requested,
             self.authored(&author),
             self.membership.reviewed.contains(&key),
         );
@@ -461,7 +463,7 @@ impl Grouping<'_> {
             head_sha: node.head_ref_oid,
             is_draft: node.is_draft,
             mergeable: node.mergeable.into(),
-            review: review(node.review_decision),
+            review: review(node.review_decision, review_requested),
             rollup: rollup(node.status_check_rollup.as_ref()),
             group,
             queued: false,
@@ -555,6 +557,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::bar::model::enter_action;
+    use crate::state::Dot;
 
     fn entry(slug: &str) -> RepoEntry {
         RepoEntry {
@@ -775,6 +779,57 @@ mod tests {
         assert!(query.contains("repo:acme/widgets repo:acme/gears reviewed-by:app/helper-bot\""));
         assert_eq!(query.matches("search(").count(), 3);
         assert_eq!(query.matches('{').count(), query.matches('}').count());
+    }
+
+    fn lifecycle_snapshot(decision: Value, requested: bool, reviewed: bool) -> Pr {
+        let nodes = |found_in: bool| if found_in { vec![found(42)] } else { vec![] };
+        let body = json!({
+            "data": {
+                "viewer": { "login": "octo" },
+                "rateLimit": { "cost": 1, "remaining": 4990, "limit": 5000 },
+                "r0": {
+                    "defaultBranchRef": null,
+                    "issues": { "totalCount": 0 },
+                    "pullRequests": { "totalCount": 1, "nodes": [{
+                        "number": 42,
+                        "title": "Retry flaky uploads",
+                        "url": "https://github.com/acme/widgets/pull/42",
+                        "isDraft": false,
+                        "mergeable": "MERGEABLE",
+                        "reviewDecision": decision,
+                        "headRefOid": "9f2c1ab",
+                        "headRefName": "fix/retry-uploads",
+                        "author": { "login": "app/helper-bot" },
+                        "statusCheckRollup": { "state": "SUCCESS" }
+                    }] }
+                },
+                "revreq": { "nodes": nodes(requested) },
+                "reviewed0": { "nodes": nodes(reviewed) },
+                "reviewed1": { "nodes": nodes(reviewed) }
+            }
+        });
+        let snapshot = parse_snapshot(body, &[entry("acme/widgets")], &[]).unwrap();
+        snapshot.repos[0].prs[0].clone()
+    }
+
+    #[test]
+    fn rerequested_review_is_treated_like_an_initial_request() {
+        let initial = lifecycle_snapshot(json!("REVIEW_REQUIRED"), true, false);
+        assert_eq!(initial.group, Group::RevReq);
+        assert_eq!(initial.dot(), Dot::Passing);
+
+        let blocked = lifecycle_snapshot(json!("CHANGES_REQUESTED"), false, true);
+        assert_eq!(blocked.group, Group::Mine);
+        assert_eq!(blocked.dot(), Dot::ChangesRequested);
+
+        let rerequested = lifecycle_snapshot(json!("CHANGES_REQUESTED"), true, true);
+        assert_eq!(rerequested.group, Group::RevReq);
+        assert_eq!(rerequested.review, Review::Required);
+        assert_eq!(rerequested.dot(), initial.dot());
+        assert_eq!(
+            enter_action(rerequested.dot(), "acme/widgets".to_string(), 42),
+            enter_action(initial.dot(), "acme/widgets".to_string(), 42)
+        );
     }
 
     #[test]

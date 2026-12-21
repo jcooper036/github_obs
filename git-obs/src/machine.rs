@@ -7,8 +7,15 @@ pub struct Machine {
 }
 
 fn parse_bundle(text: &str) -> Option<String> {
-    let (_, value) = text.split_once('=')?;
-    Some(value.trim().trim_matches('"').to_string())
+    text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        let key = key.trim().trim_matches('"');
+        if !key.eq_ignore_ascii_case("bundleID") && key != "CFBundleIdentifier" {
+            return None;
+        }
+        let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
+        Some(value.to_string())
+    })
 }
 
 fn parse_idle_nanos(text: &str) -> Option<u64> {
@@ -48,6 +55,18 @@ mod tests {
         let text = "\"CFBundleIdentifier\"=\"com.superlogical.rex\"";
         assert_eq!(parse_bundle(text).as_deref(), Some("com.superlogical.rex"));
         assert_eq!(parse_bundle("no value here"), None);
+    }
+
+    #[test]
+    fn bundle_id_is_read_from_the_multi_line_lsappinfo_report() {
+        let text = "[ NULL ]  ASN:0x0-0x1d11d1: (in front) \n    bundleID=\"com.superlogical.rex\"\n    bundle path=[ NULL ] \n    executable path=[ NULL ] \n !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none ";
+        assert_eq!(parse_bundle(text).as_deref(), Some("com.superlogical.rex"));
+    }
+
+    #[test]
+    fn an_app_without_a_bundle_id_is_unknown_not_another_app() {
+        let text = "\"Helper\" ASN:0x0-0x5: (in front) \n    bundleID=[ NULL ] \n    bundle path=\"/Applications/Helper.app\"\n";
+        assert_eq!(parse_bundle(text), None);
     }
 
     #[test]

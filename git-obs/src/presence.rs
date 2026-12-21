@@ -54,16 +54,21 @@ impl Entry {
 #[derive(Debug, Default)]
 pub struct Mark {
     level: Option<Level>,
+    context: Option<String>,
     since_ms: i64,
 }
 
 impl Mark {
-    pub fn observe(&mut self, level: Option<Level>, now_ms: i64) -> bool {
-        if level == self.level {
+    pub fn observe(&mut self, level: Option<Level>, context: Option<&str>, now_ms: i64) -> bool {
+        let entered = context.filter(|slug| self.context.as_deref() != Some(*slug));
+        if level == self.level && entered.is_none() {
             return false;
         }
-        if level > self.level {
+        if level > self.level || entered.is_some() {
             self.since_ms = now_ms;
+        }
+        if let Some(slug) = entered {
+            self.context = Some(slug.to_string());
         }
         self.level = level;
         true
@@ -125,15 +130,36 @@ mod tests {
     #[test]
     fn since_moves_only_when_attention_rises() {
         let mut mark = Mark::default();
-        assert!(mark.observe(Some(Level::Tab), 100));
-        assert!(mark.observe(Some(Level::Pane), 200));
-        assert!(mark.observe(Some(Level::Tab), 300));
+        assert!(mark.observe(Some(Level::Tab), None, 100));
+        assert!(mark.observe(Some(Level::Pane), None, 200));
+        assert!(mark.observe(Some(Level::Tab), None, 300));
         assert_eq!(mark.entry().map(|entry| entry.since_ms), Some(200));
-        assert!(!mark.observe(Some(Level::Tab), 400));
-        assert!(mark.observe(None, 500));
+        assert!(!mark.observe(Some(Level::Tab), None, 400));
+        assert!(mark.observe(None, None, 500));
         assert_eq!(mark.entry(), None);
-        assert!(mark.observe(Some(Level::Tab), 600));
+        assert!(mark.observe(Some(Level::Tab), None, 600));
         assert_eq!(mark.entry().map(|entry| entry.since_ms), Some(600));
+    }
+
+    #[test]
+    fn since_moves_when_the_pane_enters_another_repository() {
+        let since = |mark: &Mark| mark.entry().map(|entry| entry.since_ms);
+        let mut mark = Mark::default();
+        assert!(mark.observe(Some(Level::Tab), Some("acme/widgets"), 100));
+        assert!(!mark.observe(Some(Level::Tab), Some("acme/widgets"), 200));
+        assert_eq!(since(&mark), Some(100));
+        assert!(mark.observe(Some(Level::Tab), Some("acme/gadgets"), 300));
+        assert_eq!(since(&mark), Some(300));
+    }
+
+    #[test]
+    fn leaving_every_repository_and_coming_back_is_not_a_new_arrival() {
+        let since = |mark: &Mark| mark.entry().map(|entry| entry.since_ms);
+        let mut mark = Mark::default();
+        assert!(mark.observe(Some(Level::Tab), Some("acme/widgets"), 100));
+        assert!(!mark.observe(Some(Level::Tab), None, 200));
+        assert!(!mark.observe(Some(Level::Tab), Some("acme/widgets"), 300));
+        assert_eq!(since(&mark), Some(100));
     }
 
     #[test]

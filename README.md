@@ -74,9 +74,11 @@ A session on another machine gets its bar from that machine: `ctrl+a>g` runs `gi
 | yellow, pulsing | building |
 | blue | approved |
 | green | ready, build passing |
-| diamond | queued to merge when green |
+| diamond | waiting locally for green checks |
+| `a` | GitHub auto-merge enabled |
+| `?` | your review requested on a linked or queued PR |
 
-A pull request that requests your review is in RevReq and nowhere else until you review it. Asking for your review again after you requested changes clears the red ring: it shows the same dot as a first request, and Enter opens the review.
+Each PR appears once. Queue takes precedence over Linked, then RevReq and MyPRs. Asking for your review again after you requested changes clears the red ring.
 
 ### Keys
 
@@ -97,6 +99,9 @@ A pull request that requests your review is in RevReq and nowhere else until you
 | any dot | `x` | file manifest, then close with a comment you type; empty cancels |
 | any dot | `v`, then left/right | select a run of dots in the group; shift+left/right does the same |
 | any dot | `*` | select every dot in the group with the same colour |
+| PR | Space | toggle a PR in the selection, including across rows |
+| PR or selection | `s` | ask an agent to prepare a stack or sync an existing one |
+| PR or selection | `q`, `u` | preview and confirm enqueue or dequeue on GitHub |
 | selection | Enter, `c`, `g` | one agent pane for all of them, started in the repository checkout |
 
 Arrow keys move between items and rows. Agent panes open as a column on the right. Acting again on something that still has an agent pane or review window focuses it.
@@ -111,13 +116,17 @@ When the editor exits, git-obs looks at what you submitted. After an approval it
 
 The agent is told to do everything reviews requested, including requests that widen the pull request's scope, and may only report without changing anything when no review asks for anything, checks pass and there are no conflicts. It is given the state the bar showed and told to test for conflicts with `git merge-tree` against the base branch, because GitHub's `mergeable` is stale right after the base moves.
 
-### A selection is one piece of work
+### A stack expresses dependency. A queue orders delivery.
 
-A selection stays inside one group. Its agent gets every pull request's branch and worktree, is told to find what they have in common before changing any of them, and reports which ones change the same files, since merging one of those makes the others conflict again. `r`, `m` and `x` do nothing on a selection: a review is one pull request, and each merge shows its own files and is pinned to its own commit. Esc clears the selection.
+`(● ●)` is a native GitHub stack, bottom first. `●→#42` only targets the branch of #42. Register linked branches with `git-obs stack create 42 43`, append with `git-obs stack add 43 44`, or open the stack agent with `git-obs stack sync 43`. Do not stack independent work.
 
-### Merges are pinned to the commit you saw
+`[● ●]` is GitHub's queue for one target branch, in queue order. `q` submits reviewed PRs in selection order. A stack includes the open layers below the selection. `u` removes a queued layer and the layers above it. Review the full list before confirming. Separate submissions are not atomic; if one fails, earlier entries stay queued.
 
-`m` merges with `--match-head-commit`, so a push after the manifest was shown is not merged. A building pull request is approved and then merged by GitHub auto-merge when a required check is pending, otherwise by the poller once it is green and unchanged. Draft, failing and changes-requested pull requests need `force` typed out. A conflicted one cannot be merged from the bar.
+`git-obs stack status --json` and `git-obs queue status --json` read GitHub live. `git-obs status --json` reads the cache. Use `-R OWNER/REPO` outside a checkout.
+
+### A single merge cannot land an unseen layer
+
+`m` shows a separate manifest and confirmation for each selected PR, then checks the head and base again. Declining stops the sequence. Land native stacks from the bottom or use `q`. Resolve unregistered dependencies with `s` first. A build can wait locally for the poller or use GitHub auto-merge. Neither is a merge queue. Esc clears a selection; `r` and `x` act on one PR at a time.
 
 ### Approvals come from your own `gh` login
 

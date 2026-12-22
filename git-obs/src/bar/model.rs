@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::mem;
 
 use chrono::{DateTime, Utc};
@@ -10,14 +10,94 @@ use super::input::Key;
 
 pub const STALE_SECONDS: i64 = 45;
 const COARSE_AFTER_SECONDS: i64 = 120;
-const ROWS: usize = 4;
+const ROWS: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    Mine,
+    RevReq,
+    Linked,
+    Queue,
+}
+
+fn plain_lane(group: Group) -> Option<Lane> {
+    match group {
+        Group::Mine => Some(Lane::Mine),
+        Group::RevReq => Some(Lane::RevReq),
+        Group::Other => None,
+    }
+}
+
+#[derive(Debug)]
+pub struct Member {
+    pub index: usize,
+    pub parent: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct Row {
+    pub lane: Lane,
+    pub members: Vec<Member>,
+}
+
+fn rows(repo: &Repo) -> Vec<Row> {
+    let mut rows = [Lane::Mine, Lane::RevReq, Lane::Linked, Lane::Queue].map(|lane| Row {
+        lane,
+        members: Vec::new(),
+    });
+    let mut links = HashMap::new();
+    for child in &repo.prs {
+        if let Some(parent) = repo.branch_parent(child) {
+            links.entry(parent.number).or_insert(None);
+            links.insert(child.number, Some(parent.number));
+        }
+    }
+    for (index, pr) in repo.prs.iter().enumerate() {
+        let link = &pr.integration;
+        let relation = links.get(&pr.number);
+        let lane = if link.merge_queue_entry.is_some() {
+            Lane::Queue
+        } else if link.stack.is_some() || relation.is_some() {
+            Lane::Linked
+        } else if let Some(lane) = plain_lane(pr.group) {
+            lane
+        } else {
+            continue;
+        };
+        rows[lane as usize].members.push(Member {
+            index,
+            parent: relation.copied().flatten(),
+        });
+    }
+    for row in &mut rows {
+        row.members.sort_unstable_by_key(|member| {
+            let pr = &repo.prs[member.index];
+            let link = &pr.integration;
+            if let Some(entry) = &link.merge_queue_entry {
+                (link.target(), 0, entry.position, pr.number)
+            } else if let Some(stack) = &link.stack {
+                (
+                    "",
+                    stack.number,
+                    link.stack_position.unwrap_or(u32::MAX),
+                    pr.number,
+                )
+            } else {
+                ("", 0, 0, pr.number)
+            }
+        });
+    }
+    rows.into_iter()
+        .filter(|row| matches!(row.lane, Lane::Mine | Lane::RevReq) || !row.members.is_empty())
+        .collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     Trunk { slug: String },
     Issues,
     Prs,
-    Pr { number: u64, group: Group },
+    Pr { number: u64, lane: Lane },
 }
 
 impl Item {
@@ -32,8 +112,7 @@ impl Item {
         match self {
             Self::Trunk { .. } => 0,
             Self::Issues | Self::Prs => 1,
-            Self::Pr { group, .. } if *group == Group::RevReq => 3,
-            Self::Pr { .. } => 2,
+            Self::Pr { lane, .. } => 2 + *lane as usize,
         }
     }
 
@@ -69,32 +148,26 @@ fn pr_action(key: Key, dot: Dot, slug: String, number: u64) -> Option<Action> {
     }
 }
 
-pub fn group_prs(repo: &Repo, group: Group) -> Vec<&Pr> {
-    let mut prs: Vec<&Pr> = repo.group(group).collect();
-    prs.sort_by_key(|pr| pr.number);
-    prs
-}
-
-fn build(state: Option<&State>, context: Option<&Repo>) -> Vec<Item> {
+fn build(state: Option<&State>, context: Option<&Repo>) -> (Vec<Item>, Vec<Row>) {
     let Some(state) = state else {
-        return Vec::new();
+        return Default::default();
     };
     let trunks = state.repos.iter().map(|repo| Item::Trunk {
         slug: repo.slug.clone(),
     });
     let mut items: Vec<Item> = trunks.collect();
     let Some(repo) = context else {
-        return items;
+        return (items, Vec::new());
     };
     items.extend([Item::Issues, Item::Prs]);
-    for group in [Group::Mine, Group::RevReq] {
-        let dots = group_prs(repo, group).into_iter().map(|pr| Item::Pr {
-            number: pr.number,
-            group,
-        });
-        items.extend(dots);
+    let rows = rows(repo);
+    for row in &rows {
+        items.extend(row.members.iter().map(|member| Item::Pr {
+            number: repo.prs[member.index].number,
+            lane: row.lane,
+        }));
     }
-    items
+    (items, rows)
 }
 
 fn clean(text: String) -> String {
@@ -105,11 +178,11 @@ fn clean(text: String) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct Selection {
-    group: Group,
+    lane: Option<Lane>,
     anchor: Option<u64>,
-    numbers: BTreeSet<u64>,
+    numbers: Vec<u64>,
 }
 
 fn pr_number(item: &Item) -> Option<u64> {
@@ -124,6 +197,7 @@ pub struct Model {
     state: Option<State>,
     context: Option<String>,
     items: Vec<Item>,
+    rows: Vec<Row>,
     selected: usize,
     focused: bool,
     notice: Option<String>,
@@ -150,6 +224,10 @@ impl Model {
     #[cfg(test)]
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
     }
 
     pub fn selected_item(&self) -> Option<&Item> {
@@ -194,11 +272,14 @@ impl Model {
             .is_some_and(|selection| selection.numbers.contains(&number))
     }
 
-    pub fn marks(&self) -> Vec<u64> {
+    pub fn marks(&self) -> &[u64] {
         self.selection
             .as_ref()
-            .map(|selection| selection.numbers.iter().copied().collect())
-            .unwrap_or_default()
+            .map_or(&[], |selection| &selection.numbers)
+    }
+
+    pub fn toggling(&self) -> bool {
+        self.selection.as_ref().is_some_and(|s| s.lane.is_none())
     }
 
     pub fn selecting(&self) -> bool {
@@ -226,7 +307,8 @@ impl Model {
     }
 
     fn rebuild(&mut self, anchor: Option<Item>) {
-        let items = build(self.state.as_ref(), self.context_repo());
+        let (items, rows) = build(self.state.as_ref(), self.context_repo());
+        self.rows = rows;
         let kept = anchor.and_then(|anchor| items.iter().position(|item| item.same(&anchor)));
         let last = items.len().saturating_sub(1);
         self.selected = kept.unwrap_or(self.selected).min(last);
@@ -238,18 +320,17 @@ impl Model {
         let Some(mut selection) = self.selection.take() else {
             return;
         };
-        let group = selection.group;
-        let present = |number: &u64| {
-            let wanted = Item::Pr {
-                number: *number,
-                group,
-            };
-            self.items.contains(&wanted)
-        };
-        selection.numbers.retain(present);
-        selection.anchor = selection
-            .anchor
-            .filter(|anchor| selection.numbers.contains(anchor));
+        selection.numbers.retain(|number| {
+            self.items.iter().any(|item| {
+                matches!(item, Item::Pr { number: n, lane }
+                    if n == number && selection.lane.is_none_or(|l| l == *lane))
+            })
+        });
+        selection.anchor = selection.anchor.filter(|anchor| {
+            selection.numbers.contains(anchor)
+                && matches!(self.selected_item(), Some(Item::Pr { lane, .. })
+                    if Some(*lane) == selection.lane)
+        });
         if !selection.numbers.is_empty() {
             self.selection = Some(selection);
         }
@@ -306,14 +387,32 @@ impl Model {
         self.selection.take().is_some()
     }
 
+    pub fn toggle_mark(&mut self) -> bool {
+        let Some(number) = self.selected_item().and_then(pr_number) else {
+            return false;
+        };
+        let selection = self.selection.get_or_insert_default();
+        selection.lane = None;
+        selection.anchor = None;
+        if let Some(index) = selection.numbers.iter().position(|n| *n == number) {
+            selection.numbers.remove(index);
+            if selection.numbers.is_empty() {
+                self.selection = None;
+            }
+        } else {
+            selection.numbers.push(number);
+        }
+        true
+    }
+
     fn begin(&mut self) -> bool {
-        let Some(Item::Pr { number, group }) = self.selected_item().cloned() else {
+        let Some(Item::Pr { number, lane }) = self.selected_item().cloned() else {
             return false;
         };
         self.selection = Some(Selection {
-            group,
+            lane: Some(lane),
             anchor: Some(number),
-            numbers: BTreeSet::from([number]),
+            numbers: vec![number],
         });
         true
     }
@@ -343,9 +442,11 @@ impl Model {
             .saturating_add_signed(delta)
             .clamp(start, start + len - 1);
         let range = anchor.min(next)..=anchor.max(next);
-        let numbers: BTreeSet<u64> = self.items[range].iter().filter_map(pr_number).collect();
         if let Some(selection) = &mut self.selection {
-            selection.numbers = numbers;
+            selection.numbers.clear();
+            selection
+                .numbers
+                .extend(self.items[range].iter().filter_map(pr_number));
         }
         mem::replace(&mut self.selected, next) != next
     }
@@ -359,7 +460,7 @@ impl Model {
     }
 
     pub fn select_alike(&mut self) -> bool {
-        let Some(Item::Pr { number, group }) = self.selected_item().cloned() else {
+        let Some(Item::Pr { number, lane }) = self.selected_item().cloned() else {
             return false;
         };
         let Some(repo) = self.context_repo() else {
@@ -368,10 +469,16 @@ impl Model {
         let Some(dot) = repo.pr(number).map(Pr::dot) else {
             return false;
         };
-        let alike = repo.group(group).filter(|pr| pr.dot() == dot);
-        let numbers: BTreeSet<u64> = alike.map(|pr| pr.number).collect();
+        let row = self.rows.iter().find(|row| row.lane == lane).unwrap();
+        let numbers = row
+            .members
+            .iter()
+            .map(|member| &repo.prs[member.index])
+            .filter(|pr| pr.dot() == dot)
+            .map(|pr| pr.number)
+            .collect();
         self.selection = Some(Selection {
-            group,
+            lane: Some(lane),
             anchor: None,
             numbers,
         });
@@ -382,10 +489,17 @@ impl Model {
         if self.selecting() {
             return self.stretch(delta);
         }
-        let cleared = self.clear_selection();
         let last = self.items.len().saturating_sub(1);
         let next = self.selected.saturating_add_signed(delta).min(last);
-        (mem::replace(&mut self.selected, next) != next) | cleared
+        let moved = mem::replace(&mut self.selected, next) != next;
+        self.after_move(moved)
+    }
+
+    fn after_move(&mut self, moved: bool) -> bool {
+        if self.toggling() && matches!(self.selected_item(), Some(Item::Pr { .. })) {
+            return moved;
+        }
+        self.clear_selection() | moved
     }
 
     fn row_span(&self, row: usize) -> Option<(usize, usize)> {
@@ -408,8 +522,8 @@ impl Model {
     }
 
     pub fn climb(&mut self, delta: isize) -> bool {
-        let cleared = self.clear_selection();
-        self.rise(delta) | cleared
+        let moved = self.rise(delta);
+        self.after_move(moved)
     }
 
     fn rise(&mut self, delta: isize) -> bool {
@@ -427,12 +541,17 @@ impl Model {
         mem::replace(&mut self.selected, next) != next
     }
 
-    fn batch(&self, key: Key, numbers: Vec<u64>) -> Option<Action> {
+    fn batch(&self, key: Key, numbers: &[u64]) -> Option<Action> {
         let slug = self.context.clone()?;
+        let numbers = numbers.to_vec();
         match key {
             Key::Enter => Some(Action::PrsOpen { slug, numbers }),
             Key::AgentReview => Some(Action::PrsAgentReview { slug, numbers }),
             Key::Chat => Some(Action::PrsChat { slug, numbers }),
+            Key::Enqueue => Some(Action::Enqueue { slug, numbers }),
+            Key::Dequeue => Some(Action::Dequeue { slug, numbers }),
+            Key::Stack => Some(Action::PrsStack { slug, numbers }),
+            Key::Merge => Some(Action::PrsMerge { slug, numbers }),
             _ => None,
         }
     }
@@ -445,8 +564,15 @@ impl Model {
         let item = self.selected_item()?;
         match item {
             Item::Pr { number, .. } => {
-                let dot = self.context_repo()?.pr(*number)?.dot();
-                pr_action(key, dot, self.context.clone()?, *number)
+                let number = marks.first().copied().unwrap_or(*number);
+                if matches!(key, Key::Enqueue | Key::Dequeue) {
+                    return self.batch(key, &[number]);
+                }
+                let pr = self.context_repo()?.pr(number)?;
+                if key == Key::Stack && pr.integration.stack.is_some() {
+                    return self.batch(key, &[number]);
+                }
+                pr_action(key, pr.dot(), self.context.clone()?, number)
             }
             Item::Trunk { slug } => item.action(key, slug.clone()),
             _ => item.action(key, self.context.clone()?),
@@ -458,11 +584,14 @@ impl Model {
             return false;
         };
         let trunk = |repo: &Repo| repo.trunk.dot() == TrunkDot::Building;
-        let drawn = |pr: &Pr| pr.group != Group::Other && pr.dot() == Dot::Building;
         state.repos.iter().any(trunk)
-            || self
-                .context_repo()
-                .is_some_and(|repo| repo.prs.iter().any(drawn))
+            || self.context_repo().is_some_and(|repo| {
+                self.rows.iter().any(|row| {
+                    row.members
+                        .iter()
+                        .any(|member| repo.prs[member.index].dot() == Dot::Building)
+                })
+            })
     }
 }
 
@@ -482,7 +611,10 @@ mod tests {
     }
 
     fn dot(number: u64, group: Group) -> Item {
-        Item::Pr { number, group }
+        Item::Pr {
+            number,
+            lane: plain_lane(group).unwrap(),
+        }
     }
 
     fn action_on(item: &Item, key: Key) -> Option<Action> {
@@ -851,7 +983,13 @@ mod tests {
             numbers: vec![3, 5],
         };
         assert_eq!(model.action(Key::Chat), Some(chat));
-        assert_eq!(model.action(Key::Merge), None);
+        assert_eq!(
+            model.action(Key::Merge),
+            Some(Action::PrsMerge {
+                slug: WIDGETS.to_string(),
+                numbers: vec![3, 5],
+            })
+        );
         assert_eq!(model.action(Key::Close), None);
         assert_eq!(model.action(Key::Review), None);
     }
@@ -929,6 +1067,94 @@ mod tests {
             number: 3,
         };
         assert_eq!(model.action(Key::Merge), Some(merge));
+    }
+
+    #[test]
+    fn toggled_dots_keep_pick_order_across_rows_and_refreshes() {
+        let mut model = model();
+        select(&mut model, &dot(7, Group::Mine));
+        assert!(model.toggle_mark());
+        model.step(-2);
+        assert_eq!(model.action(Key::Stack), None);
+        assert_eq!(
+            model.action(Key::Enqueue),
+            Some(Action::Enqueue {
+                slug: WIDGETS.into(),
+                numbers: vec![7],
+            })
+        );
+        model.toggle_mark();
+        model.climb(1);
+        model.toggle_mark();
+        model.set_state(Some(two_repos()));
+        assert_eq!(model.marks(), [7, 3, 4]);
+        assert_eq!(
+            model.action(Key::Stack),
+            Some(Action::PrsStack {
+                slug: WIDGETS.into(),
+                numbers: vec![7, 3, 4],
+            })
+        );
+        model.toggle_mark();
+        assert_eq!(
+            model.action(Key::Merge),
+            Some(Action::PrsMerge {
+                slug: WIDGETS.into(),
+                numbers: vec![7, 3],
+            })
+        );
+        assert_eq!(
+            model.action(Key::Dequeue),
+            Some(Action::Dequeue {
+                slug: WIDGETS.into(),
+                numbers: vec![7, 3],
+            })
+        );
+        model.set_context(Some("acme/gadgets".into()));
+        assert!(model.marks().is_empty());
+    }
+
+    #[test]
+    fn syncing_one_layer_requires_a_native_stack() {
+        let mut model = model();
+        select(&mut model, &dot(3, Group::Mine));
+        assert_eq!(model.action(Key::Stack), None);
+        let mut next = two_repos();
+        next.repos[0].prs[2].integration.stack = Some(crate::state::Stack {
+            number: 2,
+            size: 2,
+            base_ref: "main".into(),
+        });
+        model.set_state(Some(next));
+        assert_eq!(
+            model.action(Key::Stack),
+            Some(Action::PrsStack {
+                slug: WIDGETS.into(),
+                numbers: vec![3],
+            })
+        );
+    }
+
+    #[test]
+    fn branch_links_require_unique_same_repository_heads() {
+        let mut parent = pr(404, Group::Other);
+        parent.integration.same_repo = true;
+        let mut child = pr(405, Group::Mine);
+        child.integration.base_ref = parent.head_ref.clone();
+        let mut repo = repo(WIDGETS, Rollup::Success, vec![parent, child]);
+        assert_eq!(rows(&repo).len(), 2);
+        repo.prs[1].integration.same_repo = true;
+        let linked = rows(&repo);
+        let row = &linked[2];
+        assert_eq!(row.lane, Lane::Linked);
+        assert_eq!(row.members[1].parent, Some(404));
+        repo.prs[0].integration.same_repo = false;
+        assert_eq!(repo.branch_parent(&repo.prs[1]), None);
+        repo.prs[0].integration.same_repo = true;
+        let mut second = repo.prs[0].clone();
+        second.number = 406;
+        repo.prs.push(second);
+        assert_eq!(repo.branch_parent(&repo.prs[1]), None);
     }
 
     #[test]

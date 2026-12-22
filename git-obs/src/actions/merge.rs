@@ -3,6 +3,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 
+use super::integration;
 use super::pr::{self, LivePr};
 use super::term::{self, GREY, RED, YELLOW, paint};
 use crate::config::Config;
@@ -36,8 +37,8 @@ impl Step {
             Step::Approve => "approve",
             Step::Merge => "squash-merge",
             Step::AutoMerge => "set auto-merge",
-            Step::OfferAutoMerge => "auto-merge or queue",
-            Step::Queue => "queue for merge when green",
+            Step::OfferAutoMerge => "auto-merge or wait locally",
+            Step::Queue => "wait locally for green checks, then merge",
         }
     }
 }
@@ -88,18 +89,16 @@ pub fn plan(
 pub enum Call {
     Ready,
     Approve,
-    Merge,
     AutoMerge,
     EnableAutoMerge,
 }
 
 pub fn gh_args(call: Call, slug: &str, number: u64, sha: &str) -> Vec<String> {
     let number = number.to_string();
-    let merge = ["--squash", "--delete-branch", "--match-head-commit", sha];
+    let merge = ["--squash", "--match-head-commit", sha];
     let args: Vec<&str> = match call {
         Call::Ready => vec!["pr", "ready", &number, "-R", slug],
         Call::Approve => vec!["pr", "review", &number, "-R", slug, "--approve"],
-        Call::Merge => [&["pr", "merge", &number, "-R", slug][..], &merge[..]].concat(),
         Call::AutoMerge => [
             &["pr", "merge", &number, "-R", slug, "--auto"][..],
             &merge[..],
@@ -136,9 +135,15 @@ impl Session<'_> {
     }
 
     fn merge(&self) -> Result<bool> {
-        if !self.call(Call::Merge)? {
-            return Ok(false);
-        }
+        let pr = &self.live.pr;
+        integration::merge(
+            self.slug,
+            pr.number,
+            &pr.head_sha,
+            &self.live.base_ref,
+            false,
+        )?;
+        println!("merged #{}", pr.number);
         self.refresh()?;
         let config = Config::load(self.home)?;
         let Some(repo) = config.repo(self.slug) else {
@@ -153,6 +158,11 @@ impl Session<'_> {
     }
 
     fn auto_merge(&self) -> Result<bool> {
+        let pr = &self.live.pr;
+        anyhow::ensure!(
+            !integration::guard(self.slug, pr.number, &pr.head_sha, &self.live.base_ref)?,
+            "cannot enable auto-merge for a stack here"
+        );
         let done = self.call(Call::AutoMerge)?;
         self.refresh()?;
         Ok(done)
@@ -166,12 +176,13 @@ impl Session<'_> {
                 slug: self.slug.to_string(),
                 number: pr.number,
                 head_sha: pr.head_sha.clone(),
+                base_ref: self.live.base_ref.clone(),
                 queued_at: Utc::now(),
             },
         )?;
         self.refresh()?;
         println!(
-            "queued #{} at {}: the poller will merge it when its checks are green",
+            "waiting locally for #{} at {}: the poller will merge it when its checks are green",
             pr.number, pr.head_sha
         );
         Ok(true)
@@ -202,6 +213,10 @@ impl Session<'_> {
     }
 
     fn follow(&self, steps: &[Step]) -> Result<()> {
+        let pr = &self.live.pr;
+        if !matches!(steps.first(), Some(Step::Merge | Step::AutoMerge)) {
+            integration::guard(self.slug, pr.number, &pr.head_sha, &self.live.base_ref)?;
+        }
         for (done, step) in steps.iter().enumerate() {
             if !self.perform(*step)? {
                 let skipped: Vec<&str> = steps[done + 1..].iter().map(|s| s.words()).collect();
@@ -247,13 +262,14 @@ fn permitted(plan: &Plan, live: &LivePr) -> Result<bool> {
     }
 }
 
-pub fn run(home: &Home, slug: &str, number: u64) -> Result<()> {
+pub fn run(home: &Home, slug: &str, number: u64) -> Result<bool> {
     let live = pr::fetch(slug, number)?;
     pr::show(slug, &live);
+    let stacked = integration::guard(slug, number, &live.pr.head_sha, &live.base_ref)?;
     let plan = plan(
         live.pr.dot(),
         live.author_is_viewer(),
-        live.checks.required_pending,
+        !stacked && live.checks.required_pending,
         live.checks.auto_merge_allowed,
     );
     if live.author_is_viewer() && unfiltered_approves(live.pr.dot()) {
@@ -261,14 +277,15 @@ pub fn run(home: &Home, slug: &str, number: u64) -> Result<()> {
     }
     if !permitted(&plan, &live)? {
         println!("nothing was changed");
-        return Ok(());
+        return Ok(false);
     }
     Session {
         home,
         slug,
         live: &live,
     }
-    .follow(&plan.steps)
+    .follow(&plan.steps)?;
+    Ok(true)
 }
 
 pub fn approved_steps(live: &LivePr) -> Vec<Step> {
@@ -286,7 +303,12 @@ pub fn approved_steps(live: &LivePr) -> Vec<Step> {
 }
 
 pub fn merge_approved(home: &Home, slug: &str, live: &LivePr) -> Result<()> {
-    let steps = approved_steps(live);
+    let stacked = integration::guard(slug, live.pr.number, &live.pr.head_sha, &live.base_ref)?;
+    let steps = if stacked && live.pr.rollup == Rollup::Pending {
+        vec![Step::Queue]
+    } else {
+        approved_steps(live)
+    };
     let words: Vec<&str> = steps.iter().map(|step| step.words()).collect();
     let sha = live.pr.head_sha.get(..7).unwrap_or(&live.pr.head_sha);
     let question = format!("{} #{} at {sha}?", words.join(", then "), live.pr.number);
@@ -360,16 +382,11 @@ mod tests {
     }
 
     #[test]
-    fn merges_are_squash_and_pinned_to_the_shown_commit() {
-        let merge = gh_args(Call::Merge, "acme/widgets", 42, "abc123").join(" ");
-        assert_eq!(
-            merge,
-            "pr merge 42 -R acme/widgets --squash --delete-branch --match-head-commit abc123"
-        );
+    fn auto_merge_pins_the_shown_commit_and_does_not_delete_the_branch() {
         let auto = gh_args(Call::AutoMerge, "acme/widgets", 42, "abc123").join(" ");
         assert_eq!(
             auto,
-            "pr merge 42 -R acme/widgets --auto --squash --delete-branch --match-head-commit abc123"
+            "pr merge 42 -R acme/widgets --auto --squash --match-head-commit abc123"
         );
         assert_eq!(
             gh_args(Call::Approve, "acme/widgets", 42, "abc123").join(" "),

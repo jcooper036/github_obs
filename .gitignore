@@ -1,2 +1,8 @@
 .worktrees/
 tmp/
+.env
+.env.*
+.secrets/
+tokens.json
+user_ids.json
+channel_ids.json

@@ -24,6 +24,7 @@ pub fn pr(number: u64, group: Group) -> Pr {
         rollup: Rollup::Success,
         group,
         queued: false,
+        integration: Default::default(),
     }
 }
 

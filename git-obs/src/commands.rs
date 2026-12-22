@@ -28,6 +28,12 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Rm(args) => rm(&home, &args.slug),
         Command::List => list(&home),
         Command::Status(args) => poller::status(&home, args.json),
+        Command::Stack { repo, command } => {
+            actions::integration::stack(&home, &repository(repo)?, &command)
+        }
+        Command::Queue { repo, command } => {
+            actions::integration::queue(&home, &repository(repo)?, &command)
+        }
         Command::Poll(args) => poller::run(&home, args.once),
         Command::Bar => bar::run(&home),
         Command::Rexd => rexd::run(&home),
@@ -35,6 +41,13 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Focus(args) => rexd::focus(&args),
         Command::Popup(args) => actions::popup(&home, args.popup),
         Command::Doctor => doctor(&home),
+    }
+}
+
+fn repository(repo: Option<String>) -> Result<String> {
+    match repo {
+        Some(slug) => Ok(slug),
+        None => Ok(config::entry_for_dir(&env::current_dir()?)?.slug),
     }
 }
 

@@ -61,6 +61,40 @@ pub enum TrunkDot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stack {
+    pub number: u64,
+    pub size: u32,
+    #[serde(alias = "baseRefName")]
+    pub base_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueEntry {
+    pub position: u32,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Integration {
+    pub base_ref: String,
+    pub same_repo: bool,
+    pub stack: Option<Stack>,
+    pub stack_position: Option<u32>,
+    pub merge_queue_enabled: bool,
+    pub merge_queue_entry: Option<QueueEntry>,
+    pub auto_merge_enabled_at: Option<String>,
+}
+
+impl Integration {
+    pub fn target(&self) -> &str {
+        self.stack
+            .as_ref()
+            .map_or(&self.base_ref, |stack| &stack.base_ref)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pr {
     pub number: u64,
     pub title: String,
@@ -74,6 +108,8 @@ pub struct Pr {
     pub rollup: Rollup,
     pub group: Group,
     pub queued: bool,
+    #[serde(default)]
+    pub integration: Integration,
 }
 
 impl Pr {
@@ -138,6 +174,22 @@ impl Repo {
     pub fn pr(&self, number: u64) -> Option<&Pr> {
         self.prs.iter().find(|pr| pr.number == number)
     }
+
+    pub fn branch_parent(&self, child: &Pr) -> Option<&Pr> {
+        let link = &child.integration;
+        if !link.same_repo
+            || link.stack.is_some()
+            || link.base_ref.is_empty()
+            || link.base_ref == self.trunk.branch
+        {
+            return None;
+        }
+        let mut parents = self.prs.iter().filter(|pr| {
+            pr.number != child.number && pr.integration.same_repo && pr.head_ref == link.base_ref
+        });
+        let parent = parents.next()?;
+        parents.next().is_none().then_some(parent)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -201,7 +253,24 @@ mod tests {
             rollup,
             group: Group::Mine,
             queued: false,
+            integration: Integration::default(),
         }
+    }
+
+    #[test]
+    fn old_local_queue_marks_do_not_become_github_entries() {
+        let mut old = serde_json::to_value(pr(
+            false,
+            Mergeable::Mergeable,
+            Review::Approved,
+            Rollup::Pending,
+        ))
+        .unwrap();
+        old.as_object_mut().unwrap().remove("integration");
+        old["queued"] = true.into();
+        let cached: Pr = serde_json::from_value(old).unwrap();
+        assert!(cached.queued);
+        assert_eq!(cached.integration, Integration::default());
     }
 
     #[test]

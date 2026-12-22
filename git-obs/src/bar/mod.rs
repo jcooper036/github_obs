@@ -317,6 +317,7 @@ impl<'a> App<'a> {
             }
             Action::PrsOpen { numbers, .. }
             | Action::PrsAgentReview { numbers, .. }
+            | Action::PrsStack { numbers, .. }
             | Action::PrsChat { numbers, .. } => {
                 Some(format!("preparing {} worktrees…", numbers.len()))
             }
@@ -348,6 +349,7 @@ impl<'a> App<'a> {
             Key::ExtendRight => self.dirty |= self.model.extend(1),
             Key::Select => self.dirty |= self.model.toggle_selecting(),
             Key::SelectAlike => self.dirty |= self.model.select_alike(),
+            Key::Toggle => self.dirty |= self.model.toggle_mark(),
             Key::Escape if self.model.clear_selection() => self.dirty = true,
             Key::Escape => self.leave(),
             _ => {

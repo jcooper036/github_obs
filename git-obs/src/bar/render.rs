@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use crate::config::short_name;
 use crate::state::{Dot, Group, Mergeable, Pr, Repo, Review, Rollup, TrunkDot};
 
-use super::model::{Item, Model, group_prs};
+use super::model::{Item, Lane, Model, Row};
 
 const GREEN: Color = Color::Rgb(80, 200, 120);
 const YELLOW: Color = Color::Rgb(240, 200, 60);
@@ -28,7 +28,6 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 const SPINNER_COLUMNS: usize = 2;
 
 const STACKED_ROWS: u16 = 6;
-const CONTEXT_ROW: u16 = 2;
 const MIN_INFO_COLUMNS: usize = 16;
 
 const TRUNK_FIX_KEYS: &str = "enter start a fix agent · esc back";
@@ -36,15 +35,18 @@ const TRUNK_KEYS: &str = "enter build timeline · esc back";
 const ISSUES_KEYS: &str = "enter pick an issue · esc back";
 const PRS_KEYS: &str = "enter pick a pull request · esc back";
 const SELECTING_KEYS: &str =
-    "←/→ extend · enter one agent · c one chat · g one agent review · esc clear";
-const SELECTED_KEYS: &str = "enter one agent · c one chat · g one agent review · esc clear";
+    "←/→ extend · s stack · q/u queue · m merge each · enter agent · c chat · g review · esc clear";
+const SELECTED_KEYS: &str =
+    "space toggle · s stack · q/u queue · m merge each · enter agent · c chat · g review · esc clear";
+const TOGGLE_KEYS: &str = "space toggle · q enqueue · u dequeue · m merge · esc clear";
+const STACK_KEYS: &str = "s sync stack · q/u queue · space mark · r review · m merge";
 
 macro_rules! pr_keys {
     ($enter:literal) => {
         concat!(
             "enter ",
             $enter,
-            " · r review · c chat · g agent review · m merge · x close · v/* select"
+            " · q/u queue · space/v/* mark · r review · c chat · g agent · m merge · x close"
         )
     };
 }
@@ -54,7 +56,7 @@ fn pr_keys(dot: Dot) -> &'static str {
         Dot::Approved => pr_keys!("merge"),
         Dot::Passing => pr_keys!("review"),
         Dot::Draft => pr_keys!("agent: get it ready"),
-        Dot::Building => pr_keys!("build progress"),
+        Dot::Building => pr_keys!("checks"),
         Dot::Failing | Dot::ChangesRequested | Dot::Conflict => pr_keys!("agent: fix it"),
     }
 }
@@ -66,16 +68,17 @@ pub fn draw(model: &Model, bright: bool, area: Rect, buf: &mut Buffer) {
         bright,
         width: usize::from(area.width),
     };
-    let rows = if area.height >= STACKED_ROWS {
+    let needed = model.rows().len() + 3;
+    let rows = if area.height >= STACKED_ROWS && usize::from(area.height) >= needed {
         painter.stacked(area.height)
     } else {
-        painter.compact()
+        painter.compact(area.height)
     };
     for (row, line) in rows {
         if row < area.height {
             let spinning = row == 0 && model.spinner().is_some();
             let reserved = if spinning { SPINNER_COLUMNS } else { 0 };
-            let line = fit(line, painter.width.saturating_sub(reserved));
+            let line = fit_cursor(line, painter.width.saturating_sub(reserved));
             buf.set_line(area.x, area.y + row, &line, area.width);
         }
     }
@@ -95,6 +98,29 @@ pub fn draw(model: &Model, bright: bool, area: Rect, buf: &mut Buffer) {
 
 fn columns(text: &str) -> usize {
     Span::raw(text).width()
+}
+
+fn fit_cursor(mut line: Line<'_>, width: usize) -> Line<'_> {
+    if width > 2 && line.width() > width {
+        let mut offset = 0;
+        for (index, span) in line.spans.iter().enumerate() {
+            if span.style.add_modifier.contains(Modifier::REVERSED) {
+                if offset >= width - 1 {
+                    let mut start = index;
+                    let mut room = (width - 3) / 2;
+                    while start > 0 && line.spans[start - 1].width() <= room {
+                        start -= 1;
+                        room -= line.spans[start].width();
+                    }
+                    line.spans.drain(..start);
+                    line.spans.insert(0, label(ELLIPSIS));
+                }
+                break;
+            }
+            offset += span.width();
+        }
+    }
+    fit(line, width)
 }
 
 fn fit(line: Line<'_>, width: usize) -> Line<'_> {
@@ -153,20 +179,80 @@ fn pr_words(pr: &Pr) -> String {
         (pr.mergeable == Mergeable::Conflicting).then_some("conflict"),
         Some(rollup),
         review,
-        pr.queued.then_some("queued"),
+        pr.queued.then_some("local queue"),
     ];
     words.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
-fn describe_pr(pr: &Pr) -> (String, &'static str) {
-    let info = format!(
-        "#{} {}{SEPARATOR}{}{SEPARATOR}{}",
-        pr.number,
-        pr.title,
-        pr.author,
-        pr_words(pr)
-    );
-    (info, pr_keys(pr.dot()))
+fn describe_pr(repo: &Repo, pr: &Pr, lane: Lane) -> (String, &'static str) {
+    let link = &pr.integration;
+    let mut parts = Vec::new();
+    if let Some(entry) = &link.merge_queue_entry {
+        parts.push(format!(
+            "{} queue #{} {}",
+            link.target(),
+            entry.position,
+            entry.state
+        ));
+    }
+    if let Some(stack) = &link.stack {
+        let position = link
+            .stack_position
+            .map_or_else(|| "?".into(), |n| n.to_string());
+        parts.push(format!("stack #{} {position}/{}", stack.number, stack.size));
+        let mut layers = repo
+            .prs
+            .iter()
+            .filter(|p| {
+                p.integration
+                    .stack
+                    .as_ref()
+                    .is_some_and(|s| s.number == stack.number)
+            })
+            .collect::<Vec<_>>();
+        layers.sort_unstable_by_key(|p| p.integration.stack_position.unwrap_or(u32::MAX));
+        let mut chain = stack.base_ref.clone();
+        for layer in layers {
+            chain.push_str(&format!(" ← #{}", layer.number));
+        }
+        parts.push(chain);
+    } else if let Some(parent) = repo.branch_parent(pr) {
+        parts.push(format!("base {} (#{})", link.base_ref, parent.number));
+    } else if !link.base_ref.is_empty() && link.base_ref != repo.trunk.branch {
+        parts.push(format!("base {}", link.base_ref));
+    }
+    if link.auto_merge_enabled_at.is_some() {
+        parts.push("auto-merge".into());
+    }
+    if link.merge_queue_enabled && link.merge_queue_entry.is_none() {
+        parts.push(format!("{} queue enabled", link.target()));
+    }
+    if matches!(lane, Lane::Linked | Lane::Queue) {
+        for child in &repo.prs {
+            if child.integration.base_ref == pr.head_ref
+                && repo
+                    .branch_parent(child)
+                    .is_some_and(|parent| parent.number == pr.number)
+            {
+                parts.push(format!("#{} targets {}", child.number, pr.head_ref));
+            }
+        }
+        let group = match pr.group {
+            Group::Mine => "MyPRs",
+            Group::RevReq => "RevReq",
+            Group::Other => "Other",
+        };
+        parts.push(group.into());
+    }
+    let keys = if parts.is_empty() {
+        pr_keys(pr.dot())
+    } else if link.stack.is_some() {
+        STACK_KEYS
+    } else {
+        "q enqueue · u dequeue · space select · r review · m merge"
+    };
+    parts.push(format!("{} · {} · {}", pr.title, pr.author, pr_words(pr)));
+    (format!("#{} {}", pr.number, parts.join(SEPARATOR)), keys)
 }
 
 fn describe_trunk(repo: &Repo) -> (String, &'static str) {
@@ -182,25 +268,21 @@ fn describe_trunk(repo: &Repo) -> (String, &'static str) {
     (info, keys)
 }
 
-struct GroupRow<'a> {
-    label: String,
-    prs: Vec<&'a Pr>,
-}
-
-fn group_rows(repo: &Repo) -> [GroupRow<'_>; 2] {
-    let mine = group_prs(repo, Group::Mine);
-    let asked = group_prs(repo, Group::RevReq);
-    let ready = mine.iter().filter(|pr| !pr.is_draft).count();
-    [
-        GroupRow {
-            label: format!("MyPRs {}/{ready}", mine.len()),
-            prs: mine,
-        },
-        GroupRow {
-            label: format!("RevReq {}", asked.len()),
-            prs: asked,
-        },
-    ]
+fn row_label(repo: &Repo, row: &Row) -> String {
+    let count = row.members.len();
+    match row.lane {
+        Lane::Mine => {
+            let ready = row
+                .members
+                .iter()
+                .filter(|m| !repo.prs[m.index].is_draft)
+                .count();
+            format!("MyPRs {count}/{ready}")
+        }
+        Lane::RevReq => format!("RevReq {count}"),
+        Lane::Linked => format!("Linked {count}"),
+        Lane::Queue => format!("Queue {count}"),
+    }
 }
 
 struct Painter<'a> {
@@ -279,7 +361,10 @@ impl<'a> Painter<'a> {
 
     fn summary(&self, repo: &'a Repo) -> Vec<Span<'a>> {
         let issues = format!("{} Issues", repo.issues_open);
-        let prs = format!("{}/{} PRs", repo.prs_open, repo.prs_ready());
+        let mut prs = format!("{}/{} PRs", repo.prs_open, repo.prs_ready());
+        if repo.prs.len() < repo.prs_open as usize {
+            prs.push_str(ELLIPSIS);
+        }
         let on_issues = matches!(self.cursor, Some(Item::Issues));
         let on_prs = matches!(self.cursor, Some(Item::Prs));
         vec![
@@ -296,11 +381,48 @@ impl<'a> Painter<'a> {
         Some(Span::styled(short_name(slug), WHITE))
     }
 
-    fn group(&self, row: GroupRow<'a>, pad: usize, gap: &'static str) -> Vec<Span<'a>> {
-        let mut spans = vec![label(format!("{:<pad$}", row.label))];
-        for (index, pr) in row.prs.into_iter().enumerate() {
-            spans.push(Span::raw(if index == 0 { gap } else { " " }));
+    fn group(&self, repo: &'a Repo, row: &Row, name: String, pad: usize) -> Vec<Span<'a>> {
+        let mut spans = vec![label(format!("{name:<pad$}"))];
+        let mut queue = None;
+        let mut stack = None;
+        for (index, member) in row.members.iter().enumerate() {
+            let pr = &repo.prs[member.index];
+            let link = &pr.integration;
+            let target = (row.lane == Lane::Queue).then(|| link.target());
+            let native = link.stack.as_ref().map(|stack| stack.number);
+            let split = queue != target || stack != native;
+            if split && stack.is_some() {
+                spans.push(label(" )"));
+            }
+            if queue != target && queue.is_some() {
+                spans.push(label(" ]"));
+            }
+            spans.push(Span::raw(if index == 0 && pad > 0 { "  " } else { " " }));
+            if queue != target && let Some(base) = target {
+                spans.push(label(base));
+                spans.push(label(" [ "));
+            }
+            if split && native.is_some() {
+                spans.push(label("( "));
+            }
             spans.push(self.pr_dot(pr));
+            if let Some(parent) = member.parent {
+                spans.push(label(format!("→#{parent}")));
+            }
+            if link.auto_merge_enabled_at.is_some() {
+                spans.push(label("a"));
+            }
+            if pr.group == Group::RevReq && row.lane != Lane::RevReq {
+                spans.push(label("?"));
+            }
+            queue = target;
+            stack = native;
+        }
+        if stack.is_some() {
+            spans.push(label(" )"));
+        }
+        if queue.is_some() {
+            spans.push(label(" ]"));
         }
         spans
     }
@@ -309,24 +431,27 @@ impl<'a> Painter<'a> {
         let Some(repo) = self.model.context_repo() else {
             return self.unpolled().map(Line::from).into_iter().collect();
         };
-        let rows = group_rows(repo);
-        let pad = rows.iter().map(|row| row.label.len()).max().unwrap_or(0);
+        let rows = self.model.rows();
+        let names: Vec<_> = rows.iter().map(|row| row_label(repo, row)).collect();
+        let pad = names.iter().map(String::len).max().unwrap_or(0);
         let mut lines = vec![Line::from(self.summary(repo))];
-        lines.extend(
-            rows.into_iter()
-                .map(|row| Line::from(self.group(row, pad, "  "))),
-        );
+        lines.extend(rows.iter().zip(names).map(|(row, name)| {
+            Line::from(self.group(repo, row, name, pad))
+        }));
         lines
     }
 
     fn stacked(&self, height: u16) -> Vec<(u16, Line<'a>)> {
         let mut rows = vec![(0, Line::from(self.trunks(true)))];
-        rows.extend((CONTEXT_ROW..).zip(self.context_rows()));
+        let context = self.context_rows();
+        let start = if context.len() + 3 <= usize::from(height) { 2 } else { 1 };
+        rows.extend((start..).zip(context));
         rows.push((height - 1, self.detail()));
         rows
     }
 
-    fn compact(&self) -> Vec<(u16, Line<'a>)> {
+    fn compact(&self, height: u16) -> Vec<(u16, Line<'a>)> {
+        let mut lines = Vec::new();
         let mut spans = self.trunks(false);
         if self.model.context().is_some() {
             spans.push(label(" │ "));
@@ -334,14 +459,27 @@ impl<'a> Painter<'a> {
         match self.model.context_repo() {
             Some(repo) => {
                 spans.extend(self.summary(repo));
-                for row in group_rows(repo) {
-                    spans.push(Span::raw("  "));
-                    spans.extend(self.group(row, 0, " "));
+                let rows = self.model.rows();
+                let split = if rows.len() > 2 {
+                    (usize::from(height).saturating_sub(2)).min(rows.len())
+                } else {
+                    0
+                };
+                for (index, row) in rows.iter().enumerate() {
+                    if index >= rows.len() - split {
+                        lines.push(Line::from(spans));
+                        spans = Vec::new();
+                    } else {
+                        spans.push(Span::raw("  "));
+                    }
+                    spans.extend(self.group(repo, row, row_label(repo, row), 0));
                 }
             }
             None => spans.extend(self.unpolled()),
         }
-        vec![(0, Line::from(spans)), (1, self.detail())]
+        lines.push(Line::from(spans));
+        lines.push(self.detail());
+        (0..).zip(lines).collect()
     }
 
     fn describe(&self, item: &Item) -> Option<(String, &'static str)> {
@@ -360,9 +498,9 @@ impl<'a> Painter<'a> {
                 );
                 Some((info, PRS_KEYS))
             }
-            Item::Pr { number, .. } => {
-                let pr = self.model.context_repo()?.pr(*number)?;
-                Some(describe_pr(pr))
+            Item::Pr { number, lane } => {
+                let repo = self.model.context_repo()?;
+                Some(describe_pr(repo, repo.pr(*number)?, *lane))
             }
         }
     }
@@ -417,12 +555,23 @@ impl<'a> Painter<'a> {
         self.cursor?;
         let marks = self.model.marks();
         let selecting = self.model.selecting();
-        if marks.is_empty() || (marks.len() == 1 && !selecting) {
+        if marks.is_empty() {
             return None;
         }
         let numbers: Vec<String> = marks.iter().map(|number| format!("#{number}")).collect();
-        let info = format!("{} selected: {}", marks.len(), numbers.join(" "));
-        let keys = if selecting {
+        let mut info = format!("{} selected: {}", marks.len(), numbers.join(" "));
+        if self.model.toggling() && let Some(Item::Pr { number, .. }) = self.cursor {
+            let pr = self.model.context_repo()?.pr(*number)?;
+            info.push_str(&format!("{SEPARATOR}#{number} {}", pr.title));
+        }
+        let keys = if marks.len() == 1 {
+            let marked = self.model.context_repo()?.pr(marks[0])?;
+            if marked.integration.stack.is_some() {
+                STACK_KEYS
+            } else {
+                TOGGLE_KEYS
+            }
+        } else if selecting {
             SELECTING_KEYS
         } else {
             SELECTED_KEYS
@@ -476,14 +625,14 @@ mod tests {
     fn mine(number: u64) -> Item {
         Item::Pr {
             number,
-            group: Group::Mine,
+            lane: Lane::Mine,
         }
     }
 
     fn asked(number: u64) -> Item {
         Item::Pr {
             number,
-            group: Group::RevReq,
+            lane: Lane::RevReq,
         }
     }
 
@@ -609,7 +758,7 @@ mod tests {
         assert_eq!(
             wide(&mine(5)),
             format!(
-                "#5 Change 5 · alice · building, review required, queued  {}",
+                "#5 Change 5 · alice · building, review required, local queue  {}",
                 pr_keys(Dot::Building)
             )
         );
@@ -707,6 +856,95 @@ mod tests {
         assert_eq!(cell(11, 4), (RING.to_string(), RED));
         assert_eq!(buffer[(0, 2)].fg, WHITE);
         assert_eq!(buffer[(0, 3)].fg, GREY);
+    }
+
+    #[test]
+    fn queues_use_the_landing_branch_and_navigation_follows_display_order() {
+        use crate::state::{QueueEntry, Stack};
+
+        let mut first = pr(9, Group::Other);
+        first.integration.base_ref = "main".into();
+        first.integration.merge_queue_entry = Some(QueueEntry {
+            position: 1,
+            state: "QUEUED".into(),
+        });
+        first.rollup = Rollup::Pending;
+        let mut bottom = pr(7, Group::Mine);
+        bottom.integration.stack = Some(Stack {
+            number: 8,
+            size: 2,
+            base_ref: "main".into(),
+        });
+        bottom.integration.stack_position = Some(1);
+        bottom.integration.base_ref = "main".into();
+        bottom.integration.merge_queue_entry = Some(QueueEntry {
+            position: 2,
+            state: "QUEUED".into(),
+        });
+        bottom.review = Review::Approved;
+        let mut top = pr(3, Group::RevReq);
+        top.integration = bottom.integration.clone();
+        top.integration.base_ref = bottom.head_ref.clone();
+        top.integration.stack_position = Some(2);
+        top.integration.merge_queue_entry.as_mut().unwrap().position = 3;
+        top.review = Review::ChangesRequested;
+        let mut other = pr(2, Group::Other);
+        other.integration = first.integration.clone();
+        other.integration.base_ref = "release".into();
+        let prs = vec![other, top, first, bottom];
+        let mut model = model();
+        model.set_focused(true);
+        model.set_state(Some(state(vec![repo("acme/widgets", Rollup::Success, prs)])));
+        assert!(model.pulsing());
+        model.step(3);
+        let displayed = rows(&model, 140, 7);
+        assert!(displayed[5].ends_with("main [ ● ( ● ◉? ) ] release [ ● ]"));
+        assert!(displayed[6].starts_with("#9 main queue #1 QUEUED"));
+        model.toggle_selecting();
+        model.step(3);
+        assert_eq!(model.marks(), [9, 7, 3, 2]);
+        model.clear_selection();
+        model.step(-1);
+        let selected = rows(&model, 180, 7);
+        assert!(selected[6].contains("#3 main queue #3 QUEUED · stack #8 2/2 · main ← #7 ← #3"));
+        let narrow = screen(&model, true, 15, 7);
+        assert!((0..15).any(|x| {
+            let cell = &narrow[(x, 5)];
+            cell.symbol() == RING && cell.fg == RED && cell.modifier.contains(Modifier::REVERSED)
+        }));
+    }
+
+    #[test]
+    fn unqueued_stacks_and_branch_targets_use_different_marks() {
+        use crate::state::Stack;
+
+        let mut bottom = pr(9, Group::Other);
+        bottom.integration.stack = Some(Stack {
+            number: 4,
+            size: 2,
+            base_ref: "main".into(),
+        });
+        bottom.integration.stack_position = Some(1);
+        bottom.review = Review::ChangesRequested;
+        let mut top = pr(1, Group::Mine);
+        top.integration = bottom.integration.clone();
+        top.integration.stack_position = Some(2);
+        top.integration.auto_merge_enabled_at = Some("2026-12-20T00:00:00Z".into());
+        let mut base = pr(4, Group::Mine);
+        base.integration.same_repo = true;
+        let mut child = pr(5, Group::Other);
+        child.integration.same_repo = true;
+        child.integration.base_ref = base.head_ref.clone();
+        let prs = vec![top, child, bottom, base];
+        let mut model = model();
+        model.set_state(Some(state(vec![repo("acme/widgets", Rollup::Success, prs)])));
+        model.set_focused(true);
+        model.step(4);
+        let displayed = rows(&model, 120, 7);
+        assert!(displayed[5].ends_with("● ●→#4 ( ◉ ●a )"));
+        assert!(displayed[6].starts_with("#5 base change-4 (#4)"));
+        model.step(2);
+        assert!(detail(&model).contains("main ← #9 ← #1 · auto-merge"));
     }
 
     #[test]

@@ -87,6 +87,7 @@ mod tests {
             rollup: Rollup::Success,
             group,
             queued: false,
+            integration: Default::default(),
         }
     }
 

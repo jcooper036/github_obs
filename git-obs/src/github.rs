@@ -9,7 +9,9 @@ use ureq::Agent;
 
 use crate::config::RepoEntry;
 use crate::gh;
-use crate::state::{Group, Mergeable, Pr, Repo, Review, Rollup, Trunk};
+use crate::state::{
+    Group, Integration, Mergeable, Pr, QueueEntry, Repo, Review, Rollup, Stack, Trunk,
+};
 
 const API: &str = "https://api.github.com";
 const USER_AGENT: &str = concat!("git-obs/", env!("CARGO_PKG_VERSION"));
@@ -23,7 +25,11 @@ const BOT_SUFFIX: &str = "[bot]";
 const REPO_FIELDS: &str = "defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } } \
 issues(states: OPEN) { totalCount } \
 pullRequests(states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: ASC}) { totalCount nodes { \
-number title url isDraft mergeable reviewDecision headRefOid headRefName author { login } statusCheckRollup { state } } }";
+number title url isDraft mergeable reviewDecision headRefOid headRefName author { login } statusCheckRollup { state }";
+
+pub(crate) const INTEGRATION_FIELDS: &str = "baseRefName isCrossRepository \
+stack { number size baseRefName } stackEntry { position } \
+isMergeQueueEnabled mergeQueueEntry { position state } autoMergeRequest { enabledAt }";
 
 const SEARCH_FIELDS: &str = "nodes { ... on PullRequest { number repository { nameWithOwner } } }";
 
@@ -154,7 +160,7 @@ pub fn build_query(repos: &[RepoEntry], viewer: Option<&str>, logins: &[String])
     for (index, repo) in repos.iter().enumerate() {
         let (owner, name) = repo.slug.split_once('/').unwrap_or((&repo.slug, ""));
         query.push_str(&format!(
-            " r{index}: repository(owner: {}, name: {}) {{ {REPO_FIELDS} }}",
+            " r{index}: repository(owner: {}, name: {}) {{ {REPO_FIELDS} {INTEGRATION_FIELDS} }} }} }}",
             literal(owner),
             literal(name)
         ));
@@ -333,6 +339,49 @@ struct PrNode {
     head_ref_name: String,
     author: Option<Login>,
     status_check_rollup: Option<RollupNode>,
+    #[serde(flatten)]
+    integration: IntegrationNode,
+}
+
+#[derive(Deserialize)]
+struct StackEntry {
+    position: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoMergeRequest {
+    enabled_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IntegrationNode {
+    base_ref_name: String,
+    is_cross_repository: bool,
+    stack: Option<Stack>,
+    stack_entry: Option<StackEntry>,
+    is_merge_queue_enabled: bool,
+    merge_queue_entry: Option<QueueEntry>,
+    auto_merge_request: Option<AutoMergeRequest>,
+}
+
+impl From<IntegrationNode> for Integration {
+    fn from(node: IntegrationNode) -> Self {
+        Self {
+            base_ref: node.base_ref_name,
+            same_repo: !node.is_cross_repository,
+            stack: node.stack,
+            stack_position: node.stack_entry.map(|entry| entry.position),
+            merge_queue_enabled: node.is_merge_queue_enabled,
+            merge_queue_entry: node.merge_queue_entry,
+            auto_merge_enabled_at: node.auto_merge_request.map(|request| request.enabled_at),
+        }
+    }
+}
+
+pub(crate) fn integration(node: &Value) -> Result<Integration> {
+    Ok(IntegrationNode::deserialize(node)?.into())
 }
 
 #[derive(Deserialize)]
@@ -467,6 +516,7 @@ impl Grouping<'_> {
             rollup: rollup(node.status_check_rollup.as_ref()),
             group,
             queued: false,
+            integration: node.integration.into(),
         }
     }
 
@@ -582,6 +632,9 @@ mod tests {
             "reviewDecision": if number == 1 { json!("APPROVED") } else { Value::Null },
             "headRefOid": format!("sha{number}"),
             "headRefName": format!("branch-{number}"),
+            "baseRefName": "trunk",
+            "isCrossRepository": false,
+            "isMergeQueueEnabled": false,
             "author": author,
             "statusCheckRollup": rollup,
         })
@@ -683,6 +736,31 @@ mod tests {
         assert!(widgets.prs[5].is_draft);
         assert_eq!(snapshot.repos[1].trunk.rollup, Rollup::None);
         assert_eq!(snapshot.repos[1].trunk.branch, "");
+    }
+
+    #[test]
+    fn queued_layers_target_the_stack_base_without_marking_a_local_merge() {
+        let mut response = fixture();
+        let node = &mut response["data"]["r0"]["pullRequests"]["nodes"][1];
+        node["baseRefName"] = json!("bottom");
+        node["stack"] = json!({"number": 7, "size": 2, "baseRefName": "release"});
+        node["stackEntry"] = json!({"position": 2});
+        node["isMergeQueueEnabled"] = json!(true);
+        node["mergeQueueEntry"] = json!({"position": 4, "state": "AWAITING_CHECKS"});
+        node["autoMergeRequest"] = json!({"enabledAt": "2026-12-20T00:00:00Z"});
+        let snapshot = parse_snapshot(response, &[entry("acme/widgets")], &[]).unwrap();
+        let pr = snapshot.repos[0].pr(1).unwrap();
+        assert!(!pr.queued);
+        let link = &pr.integration;
+        assert_eq!(link.base_ref, "bottom");
+        assert_eq!(link.target(), "release");
+        assert_eq!(link.stack_position, Some(2));
+        assert_eq!(link.merge_queue_entry.as_ref().unwrap().position, 4);
+        assert!(link.same_repo && link.merge_queue_enabled);
+        assert_eq!(
+            link.auto_merge_enabled_at.as_deref(),
+            Some("2026-12-20T00:00:00Z")
+        );
     }
 
     #[test]
@@ -799,6 +877,9 @@ mod tests {
                         "reviewDecision": decision,
                         "headRefOid": "9f2c1ab",
                         "headRefName": "fix/retry-uploads",
+                        "baseRefName": "main",
+                        "isCrossRepository": false,
+                        "isMergeQueueEnabled": false,
                         "author": { "login": "app/helper-bot" },
                         "statusCheckRollup": { "state": "SUCCESS" }
                     }] }

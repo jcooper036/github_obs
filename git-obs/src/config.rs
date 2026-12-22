@@ -34,6 +34,7 @@ pub struct Config {
     pub pane_poll_seconds: u64,
     pub min_poll_gap_seconds: u64,
     pub idle_after_seconds: u64,
+    pub require_rex_frontmost: bool,
     pub rex_bundle_id: String,
     pub hourly_budget: u32,
     pub repos: Vec<RepoEntry>,
@@ -50,6 +51,7 @@ impl Default for Config {
             pane_poll_seconds: 10,
             min_poll_gap_seconds: 3,
             idle_after_seconds: 300,
+            require_rex_frontmost: true,
             rex_bundle_id: "com.superlogical.rex".to_string(),
             hourly_budget: 250,
             repos: Vec::new(),
@@ -171,6 +173,8 @@ mod tests {
         let home = Home::resolve(Some(dir.path().to_path_buf())).unwrap();
         let mut config = Config {
             poll_seconds: 30,
+            require_rex_frontmost: false,
+            idle_after_seconds: 0,
             ..Config::default()
         };
         config.add(RepoEntry {
@@ -187,6 +191,8 @@ mod tests {
 
         let loaded = Config::load(&home).unwrap();
         assert_eq!(loaded.poll_seconds, 30);
+        assert!(!loaded.require_rex_frontmost);
+        assert_eq!(loaded.idle_after_seconds, 0);
         assert_eq!(loaded.review_command, Config::default().review_command);
         assert_eq!(loaded.repos, config.repos);
     }

@@ -36,8 +36,7 @@ const ISSUES_KEYS: &str = "enter pick an issue · esc back";
 const PRS_KEYS: &str = "enter pick a pull request · esc back";
 const SELECTING_KEYS: &str =
     "←/→ extend · s stack · q/u queue · m merge each · enter agent · c chat · g review · esc clear";
-const SELECTED_KEYS: &str =
-    "space toggle · s stack · q/u queue · m merge each · enter agent · c chat · g review · esc clear";
+const SELECTED_KEYS: &str = "space toggle · s stack · q/u queue · m merge each · enter agent · c chat · g review · esc clear";
 const TOGGLE_KEYS: &str = "space toggle · q enqueue · u dequeue · m merge · esc clear";
 const STACK_KEYS: &str = "s sync stack · q/u queue · space mark · r review · m merge";
 
@@ -105,9 +104,10 @@ fn fit_cursor(mut line: Line<'_>, width: usize) -> Line<'_> {
         let mut offset = 0;
         for (index, span) in line.spans.iter().enumerate() {
             if span.style.add_modifier.contains(Modifier::REVERSED) {
-                if offset >= width - 1 {
+                let selected = span.width();
+                if selected <= width - 2 && offset + selected > width - 1 {
                     let mut start = index;
-                    let mut room = (width - 3) / 2;
+                    let mut room = (width - 2 - selected) / 2;
                     while start > 0 && line.spans[start - 1].width() <= room {
                         start -= 1;
                         room -= line.spans[start].width();
@@ -398,7 +398,9 @@ impl<'a> Painter<'a> {
                 spans.push(label(" ]"));
             }
             spans.push(Span::raw(if index == 0 && pad > 0 { "  " } else { " " }));
-            if queue != target && let Some(base) = target {
+            if queue != target
+                && let Some(base) = target
+            {
                 spans.push(label(base));
                 spans.push(label(" [ "));
             }
@@ -435,16 +437,22 @@ impl<'a> Painter<'a> {
         let names: Vec<_> = rows.iter().map(|row| row_label(repo, row)).collect();
         let pad = names.iter().map(String::len).max().unwrap_or(0);
         let mut lines = vec![Line::from(self.summary(repo))];
-        lines.extend(rows.iter().zip(names).map(|(row, name)| {
-            Line::from(self.group(repo, row, name, pad))
-        }));
+        lines.extend(
+            rows.iter()
+                .zip(names)
+                .map(|(row, name)| Line::from(self.group(repo, row, name, pad))),
+        );
         lines
     }
 
     fn stacked(&self, height: u16) -> Vec<(u16, Line<'a>)> {
         let mut rows = vec![(0, Line::from(self.trunks(true)))];
         let context = self.context_rows();
-        let start = if context.len() + 3 <= usize::from(height) { 2 } else { 1 };
+        let start = if context.len() + 3 <= usize::from(height) {
+            2
+        } else {
+            1
+        };
         rows.extend((start..).zip(context));
         rows.push((height - 1, self.detail()));
         rows
@@ -560,7 +568,9 @@ impl<'a> Painter<'a> {
         }
         let numbers: Vec<String> = marks.iter().map(|number| format!("#{number}")).collect();
         let mut info = format!("{} selected: {}", marks.len(), numbers.join(" "));
-        if self.model.toggling() && let Some(Item::Pr { number, .. }) = self.cursor {
+        if self.model.toggling()
+            && let Some(Item::Pr { number, .. }) = self.cursor
+        {
             let pr = self.model.context_repo()?.pr(*number)?;
             info.push_str(&format!("{SEPARATOR}#{number} {}", pr.title));
         }
@@ -894,7 +904,11 @@ mod tests {
         let prs = vec![other, top, first, bottom];
         let mut model = model();
         model.set_focused(true);
-        model.set_state(Some(state(vec![repo("acme/widgets", Rollup::Success, prs)])));
+        model.set_state(Some(state(vec![repo(
+            "acme/widgets",
+            Rollup::Success,
+            prs,
+        )])));
         assert!(model.pulsing());
         model.step(3);
         let displayed = rows(&model, 140, 7);
@@ -937,7 +951,11 @@ mod tests {
         child.integration.base_ref = base.head_ref.clone();
         let prs = vec![top, child, bottom, base];
         let mut model = model();
-        model.set_state(Some(state(vec![repo("acme/widgets", Rollup::Success, prs)])));
+        model.set_state(Some(state(vec![repo(
+            "acme/widgets",
+            Rollup::Success,
+            prs,
+        )])));
         model.set_focused(true);
         model.step(4);
         let displayed = rows(&model, 120, 7);

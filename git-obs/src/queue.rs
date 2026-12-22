@@ -11,6 +11,8 @@ pub struct QueueEntry {
     pub slug: String,
     pub number: u64,
     pub head_sha: String,
+    #[serde(default)]
+    pub base_ref: String,
     pub queued_at: DateTime<Utc>,
 }
 

@@ -103,8 +103,9 @@ const WORK_RULES: &str = "- A review requested changes or left comments: make ev
      requested change that goes beyond the pull request's original scope is still part of this \
      work; do not decline it or defer it to another pull request.\n\
      - Checks are failing: fix what fails.\n\
-     - The merge-tree check shows conflicts: merge the base branch in, resolve them, and run the \
-     tests for what you touched.\n";
+     - Resolve conflicts against the actual base. For dependent branches, work bottom-up, keep \
+     history linear and recheck the layers above. Do not merge the base into a stack. Run the \
+     tests for what you touched. Do not approve, enqueue, enable auto-merge or merge a PR.\n";
 
 const CONFLICT_CHECK: &str = "GitHub computes `mergeable` lazily and it is often stale right \
      after the base branch moves, so do not rely on it. Check for conflicts yourself, where \
@@ -137,7 +138,23 @@ pub fn seen(pr: &Pr) -> String {
         Some(review),
         pr.is_draft.then_some("draft"),
     ];
-    facts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    let mut text = facts.into_iter().flatten().collect::<Vec<_>>().join(", ");
+    let info = &pr.integration;
+    if !info.base_ref.is_empty() {
+        text.push_str(&format!(", targets {}", info.base_ref));
+    }
+    if let (Some(stack), Some(position)) = (&info.stack, info.stack_position) {
+        text.push_str(&format!(
+            ", stack {} {position}/{} onto {}",
+            stack.number, stack.size, stack.base_ref
+        ));
+    }
+    if let Some(q) = &info.merge_queue_entry {
+        text.push_str(&format!(", GitHub queue {} {}", q.position, q.state));
+    } else if info.auto_merge_enabled_at.is_some() {
+        text.push_str(", auto-merge enabled");
+    }
+    text
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +216,21 @@ pub fn fix_prompt(slug: &str, pr: &Pr) -> String {
     )
 }
 
+pub fn stack_prompt(slug: &str, members: &[Member]) -> String {
+    format!(
+        "Prepare or synchronize a native PR stack in {slug}.\n{}\n\
+         Read git-obs stack status -R {slug} --json and inspect each diff and the live branch graph. \
+         Selection order is not proof of dependency. Keep independent PRs separate; propose queue order instead. \
+         Stop if ownership, dependency order or the scope of a rewrite is unclear, or a layer is already landing. \
+         Work bottom-up in separate clean worktrees. Keep each diff focused against the preceding head. \
+         For an existing stack, synchronize all affected layers, preserving linear history and using explicit SHA leases for any authorized rewrite. \
+         Never overwrite other work. Check the diffs and run the relevant tests. \
+         Register aligned PRs with git-obs stack create -R {slug} BOTTOM NEXT ... or git-obs stack add -R {slug} MEMBER NEW_TOP ... . \
+         Verify membership, report order and outstanding checks. Do not approve, enqueue, change settings, enable auto-merge, merge or delete branches.",
+        member_list(members)
+    )
+}
+
 pub fn batch_fix_prompt(slug: &str, members: &[Member]) -> String {
     format!(
         "Work on {count} pull requests in {slug} until nothing is left to do on any of them.\n\n\
@@ -220,8 +252,8 @@ pub fn batch_fix_prompt(slug: &str, members: &[Member]) -> String {
          Run that check in each worktree. Then, in that pull request's worktree, do every one of \
          these that applies and push to its branch:\n\n\
          {WORK_RULES}\n\
-         Each pull request is a separate piece of work: keep it in its own worktree, and hand \
-         each to its own sub-agent if you can run them.\n\n\
+         Check git-obs stack status -R {slug} --json first. Work on dependent layers in order \
+         and parallelize only independent changes. Keep separate worktrees.\n\n\
          When you finish, say what you changed in each pull request, and name every pair of \
          these pull requests that change the same files. Merging one of such a pair makes the \
          other conflict again, so the order they are merged in matters.\n",
@@ -350,6 +382,7 @@ mod tests {
             rollup: Rollup::Success,
             group: Group::Mine,
             queued: false,
+            integration: Default::default(),
         }
     }
 

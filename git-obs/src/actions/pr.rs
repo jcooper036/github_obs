@@ -156,6 +156,7 @@ fn build(number: u64, view: View, checks: Checks, viewer: String) -> LivePr {
         rollup: checks.rollup,
         group: Group::Other,
         queued: false,
+        integration: Default::default(),
     };
     LivePr {
         pr,
@@ -280,6 +281,7 @@ pub fn header(slug: &str, live: &LivePr) -> Vec<String> {
             yes_no(live.checks.auto_merge_allowed)
         ),
         format!("{}{} @ {}", label("head"), pr.head_ref, pr.head_sha),
+        format!("{}{}", label("base"), live.base_ref),
     ]
 }
 

@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::home::Home;
 use crate::queue::{self, QueueEntry};
 use crate::state::{Mergeable, Pr, Repo, Rollup, State};
-use crate::{gh, worktree};
+use crate::{actions::integration, worktree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seen<'a> {
@@ -43,9 +43,19 @@ pub fn decide<'a>(entry: &QueueEntry, seen: Seen<'a>) -> Verdict<'a> {
     let pr = match seen {
         Seen::Open(pr) => pr,
         Seen::Unresolved => return Verdict::Wait,
+        Seen::NotOpen { listed, open } if listed < open as usize => return Verdict::Wait,
         Seen::Untracked | Seen::NotOpen { .. } => return Verdict::Drop,
     };
     let blocked = pr.head_sha != entry.head_sha
+        || entry.base_ref.is_empty()
+        || entry.base_ref != pr.integration.base_ref
+        || pr.integration.merge_queue_enabled
+        || pr.integration.auto_merge_enabled_at.is_some()
+        || pr.integration.merge_queue_entry.is_some()
+        || matches!(
+            pr.review,
+            crate::state::Review::Required | crate::state::Review::ChangesRequested
+        )
         || pr.is_draft
         || pr.rollup == Rollup::Failure
         || pr.mergeable == Mergeable::Conflicting;
@@ -92,18 +102,13 @@ fn observed(line: Line, seen: Seen<'_>) -> Line {
 }
 
 fn merge(entry: &QueueEntry, repo: Option<&Repo>, pr: &Pr, log: &Logger) -> Result<()> {
-    let number = entry.number.to_string();
-    let merged = gh::run(&[
-        "pr",
-        "merge",
-        &number,
-        "-R",
+    let merged = integration::merge(
         &entry.slug,
-        "--squash",
-        "--delete-branch",
-        "--match-head-commit",
+        entry.number,
         &entry.head_sha,
-    ]);
+        &entry.base_ref,
+        true,
+    );
     if let Err(err) = merged {
         return log.write(describe("queue_merge_failed", entry).kv("error", format!("{err:#}")));
     }
@@ -163,6 +168,7 @@ mod tests {
             slug: "acme/widgets".to_string(),
             number: 7,
             head_sha: "abc".to_string(),
+            base_ref: "main".to_string(),
             queued_at: DateTime::<Utc>::UNIX_EPOCH,
         }
     }
@@ -181,6 +187,10 @@ mod tests {
             rollup: Rollup::Success,
             group: Group::Mine,
             queued: false,
+            integration: crate::state::Integration {
+                base_ref: "main".into(),
+                ..Default::default()
+            },
         }
     }
 
@@ -287,6 +297,26 @@ mod tests {
         for dropped in [&moved_building, &conflict_building, &failed_unknown] {
             assert_eq!(decide(&entry(), Seen::Open(dropped)), Verdict::Drop);
         }
+    }
+
+    #[test]
+    fn retargeted_or_unapproved_work_cannot_land_from_a_local_wait() {
+        let mut ready = pr(7);
+        ready.integration.base_ref = "feature".into();
+        assert_eq!(decide(&entry(), Seen::Open(&ready)), Verdict::Drop);
+        let mut ready = pr(7);
+        ready.review = Review::ChangesRequested;
+        assert_eq!(decide(&entry(), Seen::Open(&ready)), Verdict::Drop);
+        assert_eq!(
+            decide(
+                &entry(),
+                Seen::NotOpen {
+                    listed: 100,
+                    open: 101
+                }
+            ),
+            Verdict::Wait
+        );
     }
 
     #[test]

@@ -32,6 +32,20 @@ pub enum Command {
     List,
     #[command(about = "Print the last polled status of every tracked repository")]
     Status(StatusArgs),
+    #[command(about = "Inspect or register native GitHub pull request stacks")]
+    Stack {
+        #[arg(short = 'R', long, global = true, value_name = "OWNER/REPO")]
+        repo: Option<String>,
+        #[command(subcommand)]
+        command: StackCommand,
+    },
+    #[command(about = "Inspect or change the GitHub merge queue")]
+    Queue {
+        #[arg(short = 'R', long, global = true, value_name = "OWNER/REPO")]
+        repo: Option<String>,
+        #[command(subcommand)]
+        command: QueueCommand,
+    },
     #[command(about = "Poll GitHub and keep ~/.git_tools/state.json current")]
     Poll(PollArgs),
     #[command(about = "Draw the status bar in this Rex pane")]
@@ -48,6 +62,40 @@ pub enum Command {
     Doctor,
     #[command(about = "Rebuild and reinstall git-obs from its source checkout")]
     Update,
+}
+
+#[derive(Subcommand)]
+pub enum StackCommand {
+    Status(StatusArgs),
+    #[command(about = "Register linked branches, bottom PR first")]
+    Create {
+        #[arg(required = true, num_args = 2..)]
+        numbers: Vec<u64>,
+    },
+    #[command(about = "Append PRs above the stack containing the first PR")]
+    Add {
+        #[arg(required = true, num_args = 2..)]
+        numbers: Vec<u64>,
+    },
+    #[command(about = "Open the configured agent to synchronize a stack by member PR")]
+    Sync {
+        number: u64,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum QueueCommand {
+    Status(StatusArgs),
+    #[command(about = "Confirm and enqueue reviewed PRs in selection order")]
+    Add {
+        #[arg(required = true)]
+        numbers: Vec<u64>,
+    },
+    #[command(about = "Confirm and remove queued PRs")]
+    Remove {
+        #[arg(required = true)]
+        numbers: Vec<u64>,
+    },
 }
 
 #[derive(Args)]
@@ -88,7 +136,7 @@ pub struct RmArgs {
     pub slug: String,
 }
 
-#[derive(Args)]
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct StatusArgs {
     #[arg(long, help = "Print the state as JSON")]
     pub json: bool,
@@ -118,6 +166,16 @@ pub enum Popup {
     Checks { slug: String, number: u64 },
     #[command(about = "Show a pull request's files, then approve and merge it")]
     Merge { slug: String, number: u64 },
+    MergeEach {
+        slug: String,
+        #[arg(required = true)]
+        numbers: Vec<u64>,
+    },
+    Queue {
+        slug: String,
+        #[command(subcommand)]
+        command: QueueCommand,
+    },
     #[command(about = "Show a pull request's files, then close it with a comment")]
     Close { slug: String, number: u64 },
     #[command(

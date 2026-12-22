@@ -18,6 +18,10 @@ pub enum Action {
     PrsOpen { slug: String, numbers: Vec<u64> },
     PrsAgentReview { slug: String, numbers: Vec<u64> },
     PrsChat { slug: String, numbers: Vec<u64> },
+    PrsStack { slug: String, numbers: Vec<u64> },
+    PrsMerge { slug: String, numbers: Vec<u64> },
+    Enqueue { slug: String, numbers: Vec<u64> },
+    Dequeue { slug: String, numbers: Vec<u64> },
 }
 
 pub struct ActionCtx<'a> {

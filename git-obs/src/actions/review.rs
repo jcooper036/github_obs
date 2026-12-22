@@ -188,7 +188,13 @@ fn offer_merge(home: &Home, slug: &str, opened: &LivePr, dir: &Path) -> Result<(
     };
     println!("{}", paint(GREEN, &heading));
     let conflicts = local_conflicts(dir, &live)?;
-    let reasons = bounce(&opened.pr.head_sha, &live, &conflicts);
+    let mut reasons = bounce(&opened.pr.head_sha, &live, &conflicts);
+    if opened.base_ref != live.base_ref {
+        reasons.push(format!(
+            "retargeted from {} to {}",
+            opened.base_ref, live.base_ref
+        ));
+    }
     if reasons.is_empty() {
         return merge::merge_approved(home, slug, &live);
     }

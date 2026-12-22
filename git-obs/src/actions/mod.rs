@@ -1,5 +1,6 @@
 mod agent;
 mod close;
+pub(crate) mod integration;
 mod manifest;
 mod merge;
 mod pick;
@@ -191,6 +192,28 @@ pub fn run(ctx: &ActionCtx, action: &Action) -> Result<()> {
         }
         Action::PrMerge { slug, number } => float(ctx, slug, &["merge", slug, &number.to_string()]),
         Action::PrClose { slug, number } => float(ctx, slug, &["close", slug, &number.to_string()]),
+        Action::PrsStack { slug, numbers } => {
+            let repo = repo(ctx, slug)?;
+            anyhow::ensure!(
+                numbers
+                    .iter()
+                    .all(|n| repo.pr(*n).is_some_and(|pr| pr.integration.same_repo)),
+                "stacking requires same-repository branches"
+            );
+            prs_agent(ctx, slug, numbers, "stack", agent::stack_prompt)
+        }
+        Action::Enqueue { slug, numbers }
+        | Action::Dequeue { slug, numbers }
+        | Action::PrsMerge { slug, numbers } => {
+            let ids: Vec<_> = numbers.iter().map(u64::to_string).collect();
+            let mut args = match action {
+                Action::Enqueue { .. } => vec!["queue", slug.as_str(), "add"],
+                Action::Dequeue { .. } => vec!["queue", slug.as_str(), "remove"],
+                _ => vec!["merge-each", slug.as_str()],
+            };
+            args.extend(ids.iter().map(String::as_str));
+            float(ctx, slug, &args)
+        }
         Action::PrsOpen { slug, numbers } => {
             prs_agent(ctx, slug, numbers, "pr", agent::batch_fix_prompt)
         }
@@ -222,7 +245,19 @@ fn show(home: &Home, popup: &Popup) -> Result<()> {
         Popup::Issues { slug } => pick::run(slug, pick::Kind::Issues),
         Popup::Prs { slug } => pick::run(slug, pick::Kind::Prs),
         Popup::Checks { slug, number } => runs::run_pr(slug, *number),
-        Popup::Merge { slug, number } => merge::run(home, slug, *number),
+        Popup::Merge { slug, number } => merge::run(home, slug, *number).map(|_| ()),
+        Popup::MergeEach { slug, numbers } => {
+            for &number in numbers {
+                if !merge::run(home, slug, number)? {
+                    break;
+                }
+            }
+            Ok(())
+        }
+        Popup::Queue { slug, command } => {
+            integration::queue(home, slug, command)?;
+            term::wait_for_key()
+        }
         Popup::Close { slug, number } => close::run(home, slug, *number),
         Popup::Review { slug, number } => review::run(home, slug, *number),
     }

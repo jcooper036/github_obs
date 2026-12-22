@@ -230,7 +230,7 @@ impl<'a> Poller<'a> {
             return;
         }
         if self.sampled.is_none_or(|at| at.elapsed() >= SAMPLE) {
-            self.machine = machine::sample(&self.config.rex_bundle_id);
+            self.machine = machine::sample(&self.config);
             self.sampled = Some(Instant::now());
         }
     }
@@ -326,6 +326,7 @@ impl<'a> Poller<'a> {
         match Config::load(self.home) {
             Ok(config) => {
                 self.config = config;
+                self.sampled = None;
                 self.dirty = true;
                 self.log
                     .write(Line::new("config_reloaded").kv("repos", self.config.repos.len()))

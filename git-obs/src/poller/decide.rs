@@ -151,6 +151,7 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+    use crate::{config::Config, machine};
 
     fn at(second: i64) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap() + chrono::Duration::seconds(second)
@@ -311,6 +312,27 @@ mod tests {
             gate(seen, Some(true), Some(299), 300),
             Gate::Open(Level::Tab)
         );
+    }
+
+    #[test]
+    fn remote_polling_still_requires_a_visible_bar() {
+        let config: Config =
+            toml::from_str("require_rex_frontmost = false\nidle_after_seconds = 0").unwrap();
+        let host = machine::sample(&config);
+        assert_eq!(host, machine::Machine::default());
+        let decide = |seen| {
+            gate(
+                seen,
+                host.rex_frontmost,
+                host.idle_seconds,
+                config.idle_after_seconds,
+            )
+        };
+        assert_eq!(decide(None), Gate::NoBar);
+        for level in [Level::Tab, Level::Pane] {
+            let seen = Some(Entry { level, since_ms: 0 });
+            assert_eq!(decide(seen), Gate::Open(level));
+        }
     }
 
     #[test]

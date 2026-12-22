@@ -43,15 +43,15 @@ The first bar starts `git-obs poll`. It writes `~/.git_tools/state.json` and eve
 
 The poller asks GitHub whether each repository's workflow runs or pull request list changed, using conditional requests that are free when the answer is no. Only a change, `full_refresh_seconds` without one, or you arriving somewhere (below) triggers the full query, which costs one GraphQL point. A ledger caps both kinds of request at `hourly_budget` per hour and the bar says when it is throttled.
 
-It polls only while someone is looking. Each bar reports whether its tab is the visible one, and whether the bar pane has focus, in `~/.git_tools/presence/`. The poller is quiet unless all of these hold:
-
-- a bar's tab is visible
-- Rex is the frontmost macOS app (`rex_bundle_id`)
-- the machine has had input in the last `idle_after_seconds` (0 turns this off)
+By default, polling requires a visible bar, Rex in front on the host (`rex_bundle_id`) and recent input on that host (`idle_after_seconds`).
 
 While open, it polls every `poll_seconds` (default 10) when the tab is visible, or every `pane_poll_seconds` (default 10) when the bar pane has focus. It also polls at once, and runs the full query whether or not anything changed, when a tab becomes visible, when the bar pane gains focus, when the focused pane moves into a different tracked repository, or when Rex or the machine comes back, but never twice within `min_poll_gap_seconds`. A request made through `git-obs add`, `rm`, `poll --once` or a bar action is honoured whatever the gate says. A merge queued for when checks go green waits until the poller is polling again.
 
-Rex does not say which session the app is showing, so a bar in the active tab of any session counts as visible. This costs nothing extra: requests depend on the tracked repositories, not on the number of bars. On a machine without `lsappinfo` and `ioreg`, such as a remote Linux session, Rex focus and idleness are unknown and treated as open; `git-obs` writes the state to `poller.log` as `event=gate`.
+### Remote sessions use the host's focus and idle time
+
+If you view Rex from another machine, set `require_rex_frontmost = false` and `idle_after_seconds = 0` above the first `[[repos]]` in the host's `~/.git_tools/config.toml`. A bar in the active tab of any session counts as visible, even if you disconnect. The hourly budget still applies.
+
+Missing `lsappinfo` or `ioreg` leaves the corresponding check open. Look for `event=gate` in `~/.git_tools/poller.log`.
 
 All of these are in `~/.git_tools/config.toml`, which `git-obs` creates empty on first run and rewrites with only the settings that differ from the defaults. A setting you leave out follows the default in the installed version, so a changed default reaches you on the next install. A setting that differs stays as you wrote it; one that equals the default is dropped the next time `git-obs` rewrites the file, for example on `add` or `rm`.
 

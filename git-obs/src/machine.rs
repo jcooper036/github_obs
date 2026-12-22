@@ -1,3 +1,4 @@
+use crate::config::Config;
 use crate::proc;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -34,11 +35,16 @@ fn idle_seconds() -> Option<u64> {
     parse_idle_nanos(&report).map(|nanos| nanos / 1_000_000_000)
 }
 
-pub fn sample(rex_bundle_id: &str) -> Machine {
-    let rex_frontmost = frontmost_bundle().map(|bundle| bundle == rex_bundle_id);
-    let idle_seconds = match rex_frontmost {
-        Some(false) => None,
-        _ => idle_seconds(),
+pub fn sample(config: &Config) -> Machine {
+    let rex_frontmost = if config.require_rex_frontmost {
+        frontmost_bundle().map(|bundle| bundle == config.rex_bundle_id)
+    } else {
+        None
+    };
+    let idle_seconds = if config.idle_after_seconds > 0 && rex_frontmost != Some(false) {
+        idle_seconds()
+    } else {
+        None
     };
     Machine {
         rex_frontmost,
